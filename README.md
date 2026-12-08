@@ -74,3 +74,19 @@ While the shield is active with keep-awake on (default), Away Shield uses only u
 - `SendInput` relative mouse moves of `+1` px then `-1` px: on the 30 s refresh while keep-awake is active (including with display-on off), if there has been no input for 60 s or more. Non-zero moves are used because Windows ignores zero-delta relative moves; the pair nets to no pointer movement. This is a best-effort attempt to reset the last-input tick behind screensaver / idle sign-in. Side effect: injected input can also reset the display idle timer, so the screen may stay lit longer than the user's display timeout even when "display always-on" is off. Away Shield does not add `ES_DISPLAY_REQUIRED` for this.
 
 Known limits: `Win+L` / Start → Lock always wins. Group Policy / MDM "Interactive logon: Machine inactivity limit" (`InactivityTimeoutSecs`) can still lock an idle session, and changing it needs admin, so Away Shield does not touch it. Modern Standby behaviour is not addressed in v1. These Windows paths have been cross-compiled only and still need the manual Windows check.
+
+## Unlock: app PIN + Windows Hello
+
+Away Shield unlock is **app-level** (it does not replace the Windows sign-in lock screen).
+
+- **App PIN:** hashed with **Argon2id** (`argon2` crate, PHC string). Never stored in cleartext. On Windows the hash is persisted via **Credential Manager** (`CredWrite` / `CredRead`, `CRED_TYPE_GENERIC`, target `AwayShield/AppPin`); Credential Manager encrypts the blob with the user logon secret (DPAPI). Tests and non-Windows builds use an in-memory store.
+- **Windows Hello:** `UnlockService::try_hello` calls `UserConsentVerifier::CheckAvailabilityAsync` then `RequestVerificationAsync` (message: "Unlock Away Shield") through the `windows` crate. On non-Windows hosts it returns `Ok(false)`.
+
+### Hello readiness (progressive enhancement)
+
+The Hello call path is compiled into Windows builds, but **this Linux CI environment cannot exercise a real Hello prompt**. Until a Windows 10/11 machine with Hello enrolled confirms the prompt and `Verified` result, treat Hello as **compiled entry-point / progressive enhancement** and rely on the PIN path for unlock. Manual checklist:
+
+1. Enroll Windows Hello (PIN / face / fingerprint) for the current user.
+2. Set an Away Shield app PIN, lock the shield, tap Hello — the system consent UI should appear.
+3. Confirm success unlocks all overlays; cancel / unavailable falls back to the PIN pad without crashing.
+4. Confirm Credential Manager shows `AwayShield/AppPin` after setting a PIN, and that a wrong PIN is rejected.
