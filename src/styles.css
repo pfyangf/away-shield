@@ -1,0 +1,33 @@
+/* Placeholder shell styles. Themes (Light/Dark, accents #4D83FF / #65E5F2)
+   and the acrylic frost chrome are added with the overlay UI task. */
+:root {
+  color-scheme: dark;
+  --accent-blue: #4d83ff;
+  --accent-cyan: #65e5f2;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+.shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.shell-json {
+  margin: 0;
+  padding: 1rem 1.25rem;
+  border-radius: 12px;
+  color: #e8eefc;
+  background: rgba(16, 22, 36, 0.6);
+  font-size: 0.85rem;
+}

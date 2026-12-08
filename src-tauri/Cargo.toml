@@ -1,0 +1,27 @@
+[package]
+name = "away-shield"
+version = "0.1.0"
+description = "Windows leave-desk shield for AI coding sessions"
+authors = ["Pengfei Yang"]
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+# The `_lib` suffix avoids a name clash between the lib and bin on Windows.
+name = "away_shield_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
