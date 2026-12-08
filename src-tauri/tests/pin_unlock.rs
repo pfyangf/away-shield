@@ -78,3 +78,14 @@ fn spawn_hello_verification_yields_false_on_non_windows() {
         .unwrap();
     assert!(!result);
 }
+
+#[test]
+fn short_pin_is_rejected_on_set_and_keeps_previous() {
+    let mut store = MemoryPinStore::default();
+    store.set_pin("2468").unwrap();
+    assert!(store.set_pin("123").is_err());
+    assert!(store.set_pin("").is_err());
+    assert!(store.verify_pin("2468").unwrap());
+    store.set_pin("13579").unwrap();
+    assert!(store.verify_pin("13579").unwrap());
+}

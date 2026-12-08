@@ -42,6 +42,8 @@ There is no signed installer yet; use `npm run tauri build` on Windows to produc
 
 Settings persist to the app config dir as `settings.json` (on Windows: `%APPDATA%\com.pulsar.away-shield\settings.json`).
 
+> **Known limitation (locked input sink):** blocking keyboard/mouse from apps behind the shield relies on the primary overlay holding focus. If another window steals focus, input may leak to the desktop app underneath. Unverified on real Windows hardware (manual QA #2) — tracked in [issue #2](https://github.com/pfyangf/away-shield/issues/2).
+
 ## Privacy
 
 - **Local-only.** Away Shield does not send session data, screenshots, or PINs to any network service.
@@ -71,7 +73,7 @@ Away Shield is an **app-level** shield, not a replacement for the Windows sign-i
 
 ## Unlock
 
-- **App PIN** — supported v1 unlock path (Argon2id + Credential Manager on Windows).
+- **App PIN** — supported v1 unlock path (Argon2id + Credential Manager on Windows). New PINs must be at least 4 characters; enforced by the backend (`hash_pin`) as well as the UI.
 - **Windows Hello** — **deferred** until desktop HWND interop is verified on a real device: [issue #1](https://github.com/pfyangf/away-shield/issues/1). PIN remains the only supported unlock method until that issue closes.
 
 ## Docs

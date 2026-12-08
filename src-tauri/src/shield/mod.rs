@@ -170,6 +170,9 @@ fn build_overlay<R: Runtime>(
         .minimizable(false)
         .closable(false)
         .transparent(true)
+        // tao defaults the decoration shadow on; on Windows that can suppress
+        // window effects (Acrylic), leaving only the light CSS veil.
+        .shadow(false)
         .visible(true)
         .focused(focused)
         .background_color(tauri::window::Color(0, 0, 0, 0));
