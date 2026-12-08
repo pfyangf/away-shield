@@ -191,6 +191,27 @@ async function mountMain(
   });
   panel.appendChild(lockBtn);
 
+  // `main` is only hidden while locked, so the Lock button would otherwise
+  // stay disabled after unlock. Re-enable it when the shield reports unlocked,
+  // and re-sync on focus in case the event was missed.
+  const syncLockButton = async () => {
+    try {
+      lockBtn.disabled = await invoke<boolean>("is_locked");
+    } catch {
+      lockBtn.disabled = false;
+    }
+  };
+  try {
+    await listen<boolean>("shield-locked", (ev) => {
+      lockBtn.disabled = ev.payload;
+    });
+  } catch {
+    // ignore outside Tauri
+  }
+  window.addEventListener("focus", () => {
+    void syncLockButton();
+  });
+
   const toggles = document.createElement("div");
   toggles.className = "control-panel__toggles";
 
@@ -306,9 +327,10 @@ async function mountMain(
       return;
     }
     try {
-      const payload: { pin: string; current_pin?: string } = { pin };
+      // Tauri 2 command arguments default to camelCase (`current_pin` -> `currentPin`).
+      const payload: { pin: string; currentPin?: string } = { pin };
       if (pinConfigured) {
-        payload.current_pin = currentPinInput.value;
+        payload.currentPin = currentPinInput.value;
       }
       await invoke("set_pin", payload);
       pinConfigured = true;

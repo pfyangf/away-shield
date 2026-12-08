@@ -44,7 +44,9 @@ pub fn hide_overlays<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .collect();
     for label in labels {
         if let Some(w) = app.get_webview_window(&label) {
-            w.close().map_err(|e| format!("close {label}: {e}"))?;
+            // `destroy()` skips `CloseRequested`, so the locked close-guard in
+            // `lib.rs` cannot veto teardown (unlock / failed-lock rollback).
+            w.destroy().map_err(|e| format!("destroy {label}: {e}"))?;
         }
     }
     Ok(())

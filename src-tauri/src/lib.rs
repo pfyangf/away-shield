@@ -4,7 +4,7 @@ pub mod shield;
 pub mod status;
 pub mod unlock;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use domain::settings::Settings;
 use power::PowerGuard;
@@ -39,6 +39,9 @@ pub struct AppState {
     pub unlock: Mutex<AppUnlock>,
     pub locked: Mutex<bool>,
     pub overlay_labels: Mutex<Vec<String>>,
+    /// Serializes whole lock/unlock transitions (commands are async, so two
+    /// `lock` calls could otherwise interleave overlay creation/rollback).
+    pub transition: Mutex<()>,
 }
 
 fn build_hub() -> StatusHub {
@@ -84,6 +87,9 @@ fn map_err(err: impl ToString) -> String {
 /// any partial overlays so keep-awake is never left on without a shield.
 #[tauri::command]
 async fn lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // Re-entrancy guard: a second lock while one is arming waits here, then
+    // sees `locked == true` below and returns Ok without touching overlays.
+    let _transition = transition_guard(&state)?;
     {
         let locked = state
             .locked
@@ -155,6 +161,8 @@ async fn unlock_pin(
     state: State<'_, AppState>,
     pin: String,
 ) -> Result<bool, String> {
+    // Serialize with `lock` so unlock cannot race overlay creation.
+    let _transition = transition_guard(&state)?;
     let ok = {
         let unlock = state
             .unlock
@@ -167,6 +175,15 @@ async fn unlock_pin(
     }
     clear_lock(&app, &state)?;
     Ok(true)
+}
+
+fn transition_guard<'a>(
+    state: &'a AppState,
+) -> Result<MutexGuard<'a, ()>, String> {
+    state
+        .transition
+        .lock()
+        .map_err(|_| "transition poisoned".to_string())
 }
 
 fn clear_lock(app: &AppHandle, state: &AppState) -> Result<(), String> {
@@ -308,6 +325,7 @@ pub fn run() {
         unlock: Mutex::new(build_unlock()),
         locked: Mutex::new(false),
         overlay_labels: Mutex::new(Vec::new()),
+        transition: Mutex::new(()),
     };
 
     tauri::Builder::default()
