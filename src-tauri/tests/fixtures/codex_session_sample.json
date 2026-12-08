@@ -1,0 +1,26 @@
+{
+  "sessions": [
+    {
+      "id": "codex-1",
+      "agent": "codex",
+      "title": "refactor parser",
+      "status": "running",
+      "startedAt": 1700000003000
+    },
+    {
+      "id": "codex-2",
+      "agent": "codex",
+      "title": "apply migration",
+      "status": "waiting_approval",
+      "approval": "exec_command",
+      "startedAt": 1700000004000
+    },
+    {
+      "id": "codex-3",
+      "agent": "codex",
+      "title": "bump version",
+      "status": "completed",
+      "startedAt": 1700000005000
+    }
+  ]
+}

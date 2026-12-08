@@ -1,0 +1,27 @@
+{
+  "sessions": [
+    {
+      "id": "claude-1",
+      "agent": "claude-code",
+      "title": "add power controller",
+      "status": "running",
+      "startedAt": 1700000001000
+    },
+    {
+      "id": "claude-2",
+      "agent": "claude-code",
+      "title": "fix wake controller",
+      "status": "waiting_permission",
+      "approval": "Bash",
+      "startedAt": 1700000002000
+    },
+    {
+      "id": "claude-3",
+      "agent": "claude-code",
+      "title": "write docs",
+      "status": "completed",
+      "startedAt": 1700000000000
+    }
+  ],
+  "generatedBy": "away-shield-fallback-writer"
+}
