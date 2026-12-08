@@ -13,6 +13,7 @@ Complements [Clawd on Desk](https://github.com/rullerzhou-afk/clawd-on-desk): Cl
 | Doc | Description |
 | --- | --- |
 | [Design v1](docs/design/v1.md) | Product goals, UI, status sources, unlock / power, and non-goals |
+| [Implementation plan v1](docs/plans/2026-12-08-v1-implementation.md) | Task-by-task build plan (Tauri 2 + Rust) |
 
 ## Planned layout
 
@@ -20,9 +21,10 @@ Complements [Clawd on Desk](https://github.com/rullerzhou-afk/clawd-on-desk): Cl
 away-shield/
 ├── README.md
 ├── docs/
-│   └── design/
-│       └── v1.md
-└── src/                 # application code (not created yet)
+│   ├── design/v1.md
+│   └── plans/
+├── src/                 # webview UI (created during implementation)
+└── src-tauri/           # Rust core (created during implementation)
 ```
 
 ## Requirements (target)
