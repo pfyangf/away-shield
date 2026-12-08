@@ -63,3 +63,14 @@ cd src-tauri && cargo test   # domain unit / integration tests (any OS)
 ## License
 
 Not chosen yet.
+
+## Power: keep awake and idle auto-lock
+
+While the shield is active with keep-awake on (default), Away Shield uses only user-mode Windows APIs that need no admin rights:
+
+- `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED [| ES_DISPLAY_REQUIRED])`, re-asserted every 30 s by a dedicated worker thread. Add `ES_DISPLAY_REQUIRED` only when "display always-on" is enabled (default off).
+- `PowerCreateRequest` / `PowerSetRequest`: a process-wide backstop with the same meaning (check it with `powercfg /requests`).
+- `SystemParametersInfo(SPI_SETSCREENSAVEACTIVE)`: turns off the screen saver for this session only, so a screen saver set to "on resume, display logon screen" cannot lock the PC. The previous setting is restored on unlock or quit. If the process is killed, that session-only change lasts until sign-out.
+- `SendInput` zero-delta mouse move: sent only when display-on is enabled and there has been no input for 60 s or more. It is skipped when display-on is off, because injected input would also keep the display lit.
+
+Known limits: `Win+L` / Start → Lock always wins. Group Policy / MDM "Interactive logon: Machine inactivity limit" (`InactivityTimeoutSecs`) can still lock an idle session, and changing it needs admin, so Away Shield does not touch it. Modern Standby behaviour is not addressed in v1. These Windows paths have been cross-compiled only and still need the manual Windows check.
