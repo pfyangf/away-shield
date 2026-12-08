@@ -1,12 +1,15 @@
 pub mod domain;
+pub mod hotkey;
 pub mod power;
 pub mod shield;
 pub mod status;
+pub mod tray;
 pub mod unlock;
 
 use std::sync::{Mutex, MutexGuard};
 
 use domain::settings::Settings;
+use domain::settings_store;
 use power::PowerGuard;
 use status::{ClaudeCodeSource, ClawdSource, CodexSource, StatusHub, StatusSnapshot};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -42,6 +45,7 @@ pub struct AppState {
     /// Serializes whole lock/unlock transitions (commands are async, so two
     /// `lock` calls could otherwise interleave overlay creation/rollback).
     pub transition: Mutex<()>,
+    pub tray: Mutex<Option<tray::TrayChecks>>,
 }
 
 fn build_hub() -> StatusHub {
@@ -80,16 +84,50 @@ fn map_err(err: impl ToString) -> String {
     err.to_string()
 }
 
-/// Arm the shield. Async so overlay `WebviewWindowBuilder::build` does not
-/// deadlock on Windows (sync IPC + WebView2; see wry#583 / Tauri #12982).
+fn transition_guard<'a>(state: &'a AppState) -> Result<MutexGuard<'a, ()>, String> {
+    state
+        .transition
+        .lock()
+        .map_err(|_| "transition poisoned".to_string())
+}
+
+/// Show / focus the control panel (main window).
+pub fn show_main_window(app: &AppHandle) {
+    let _ = shield::show_main(app);
+    if let Some(w) = app.get_webview_window(shield::MAIN_LABEL) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Spawn an async lock that respects the PIN gate (tray / hotkey entry).
+pub fn request_lock_async(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        match arm_lock(app.clone(), &state).await {
+            Ok(()) => {}
+            Err(err) => {
+                let _ = app.emit("lock-failed", err.clone());
+                // Surface the control panel so the user can set a PIN / see the error.
+                show_main_window(&app);
+                if let Some(w) = app.get_webview_window(shield::MAIN_LABEL) {
+                    let _ = w.emit("lock-failed", err);
+                }
+            }
+        }
+    });
+}
+
+/// Arm the shield. Shared by the `lock` command, tray, and hotkey.
 ///
 /// Requires an app PIN (`has_pin`). On overlay failure, rolls back power and
 /// any partial overlays so keep-awake is never left on without a shield.
-#[tauri::command]
-async fn lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    // Re-entrancy guard: a second lock while one is arming waits here, then
-    // sees `locked == true` below and returns Ok without touching overlays.
-    let _transition = transition_guard(&state)?;
+pub async fn arm_lock(app: AppHandle, state: &AppState) -> Result<(), String> {
+    let _transition = transition_guard(state)?;
     {
         let locked = state
             .locked
@@ -142,7 +180,6 @@ async fn lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> 
             Ok(())
         }
         Err(err) => {
-            // Don't leave keep-awake / partial overlays without a locked shield.
             if let Ok(mut power) = state.power.lock() {
                 let _ = power.clear();
             }
@@ -153,6 +190,13 @@ async fn lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> 
     }
 }
 
+/// Arm the shield. Async so overlay `WebviewWindowBuilder::build` does not
+/// deadlock on Windows (sync IPC + WebView2; see wry#583 / Tauri #12982).
+#[tauri::command]
+async fn lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    arm_lock(app, state.inner()).await
+}
+
 /// Verify PIN and tear down overlays. Async for the same Windows WebView2
 /// close/create safety as [`lock`].
 #[tauri::command]
@@ -161,7 +205,6 @@ async fn unlock_pin(
     state: State<'_, AppState>,
     pin: String,
 ) -> Result<bool, String> {
-    // Serialize with `lock` so unlock cannot race overlay creation.
     let _transition = transition_guard(&state)?;
     let ok = {
         let unlock = state
@@ -175,15 +218,6 @@ async fn unlock_pin(
     }
     clear_lock(&app, &state)?;
     Ok(true)
-}
-
-fn transition_guard<'a>(
-    state: &'a AppState,
-) -> Result<MutexGuard<'a, ()>, String> {
-    state
-        .transition
-        .lock()
-        .map_err(|_| "transition poisoned".to_string())
 }
 
 fn clear_lock(app: &AppHandle, state: &AppState) -> Result<(), String> {
@@ -234,31 +268,7 @@ fn update_settings(
     state: State<'_, AppState>,
     next: Settings,
 ) -> Result<(), String> {
-    let was_locked = *state
-        .locked
-        .lock()
-        .map_err(|_| "lock poisoned".to_string())?;
-
-    {
-        let mut settings = state
-            .settings
-            .lock()
-            .map_err(|_| "settings poisoned".to_string())?;
-        *settings = next.clone();
-    }
-
-    if was_locked {
-        let mut power = state
-            .power
-            .lock()
-            .map_err(|_| "power poisoned".to_string())?;
-        power
-            .set(next.keep_awake, next.display_on)
-            .map_err(map_err)?;
-    }
-
-    let _ = app.emit("settings-changed", next);
-    Ok(())
+    tray::apply_settings_update(&app, state.inner(), next)
 }
 
 #[tauri::command]
@@ -318,6 +328,7 @@ fn is_locked(state: State<'_, AppState>) -> Result<bool, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Settings are loaded in setup once we have app_config_dir; start with defaults.
     let state = AppState {
         hub: build_hub(),
         settings: Mutex::new(Settings::default()),
@@ -326,25 +337,68 @@ pub fn run() {
         locked: Mutex::new(false),
         overlay_labels: Mutex::new(Vec::new()),
         transition: Mutex::new(()),
+        tray: Mutex::new(None),
     };
 
     tauri::Builder::default()
         .manage(state)
+        .setup(|app| {
+            // Persist + load settings from app_config_dir/settings.json
+            if let Ok(dir) = app.path().app_config_dir() {
+                let loaded = settings_store::load_from_dir(&dir);
+                if let Ok(mut s) = app.state::<AppState>().settings.lock() {
+                    *s = loaded;
+                }
+            }
+
+            // Global shortcut plugin + register configured hotkey.
+            if let Err(err) = hotkey::install_plugin(app.handle()) {
+                eprintln!("away-shield: global-shortcut plugin failed: {err}");
+            } else {
+                let hotkey = app
+                    .state::<AppState>()
+                    .settings
+                    .lock()
+                    .map(|s| s.hotkey.clone())
+                    .unwrap_or_else(|_| Settings::default().hotkey);
+                hotkey::register_current(app.handle(), &hotkey);
+            }
+
+            // Tray menu
+            match tray::install(app) {
+                Ok(checks) => {
+                    if let Ok(mut slot) = app.state::<AppState>().tray.lock() {
+                        *slot = Some(checks);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("away-shield: tray failed: {err}");
+                }
+            }
+
+            Ok(())
+        })
         .on_window_event(|window, event| {
-            // Best-effort hardening: while the shield is locked, block overlay
-            // close requests (Alt+F4 / taskbar / programmatic) so the sink
-            // cannot be dismissed without unlock_pin.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if !shield::is_overlay_label(window.label()) {
-                    return;
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if shield::is_overlay_label(window.label()) {
+                        let Some(state) = window.try_state::<AppState>() else {
+                            return;
+                        };
+                        let locked = state.locked.lock().map(|g| *g).unwrap_or(false);
+                        if locked {
+                            api.prevent_close();
+                        }
+                        return;
+                    }
+
+                    // Main control window: hide to tray instead of quitting.
+                    if window.label() == shield::MAIN_LABEL {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
-                let Some(state) = window.try_state::<AppState>() else {
-                    return;
-                };
-                let locked = state.locked.lock().map(|g| *g).unwrap_or(false);
-                if locked {
-                    api.prevent_close();
-                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

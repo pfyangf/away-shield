@@ -205,6 +205,10 @@ async function mountMain(
     await listen<boolean>("shield-locked", (ev) => {
       lockBtn.disabled = ev.payload;
     });
+    await listen<string>("lock-failed", (ev) => {
+      subtitle.textContent = `Lock failed: ${ev.payload}`;
+      lockBtn.disabled = false;
+    });
   } catch {
     // ignore outside Tauri
   }
@@ -351,7 +355,7 @@ async function mountMain(
   const note = document.createElement("p");
   note.className = "control-panel__note";
   note.textContent =
-    "Windows Hello unlock is deferred (see issue #1). PIN is the supported unlock path. Tray / hotkey arrive in Task 8. Secondary monitors are frost sinks; enter PIN on the primary (v1).";
+    "Windows Hello unlock is deferred (see issue #1). PIN is the supported unlock path. Use tray or Win+Shift+L to lock. Secondary monitors are frost sinks; enter PIN on the primary (v1).";
   panel.appendChild(note);
 
   root.appendChild(panel);
