@@ -159,21 +159,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     match id {
         "lock" => request_lock_async(app),
         "show" => show_main_window(app),
-        "quit" => {
-            // Best-effort clear power/overlays before exit.
-            if let Some(state) = app.try_state::<AppState>() {
-                if let Ok(_t) = state.transition.lock() {
-                    if let Ok(mut power) = state.power.lock() {
-                        let _ = power.clear();
-                    }
-                    let _ = crate::shield::hide_overlays(app);
-                    if let Ok(mut locked) = state.locked.lock() {
-                        *locked = false;
-                    }
-                }
-            }
-            app.exit(0);
-        }
+        "quit" => quit_best_effort(app),
         "keep_awake" | "display_on" | "hide_titles" | "theme_dark" | "theme_light" => {
             if let Err(err) = toggle_setting(app, id) {
                 let _ = app.emit("tray-error", err);
@@ -260,4 +246,33 @@ pub fn apply_settings_update(
 
     let _ = app.emit("settings-changed", next);
     Ok(())
+}
+
+/// Tray **Quit**: best-effort power clear, then exit. Never blocks the main
+/// thread.
+///
+/// Menu events run on the main thread. An in-flight `arm_lock` (async) may hold
+/// `transition` while it waits for the main thread to create overlay webviews,
+/// so a blocking `transition.lock()` here could deadlock. Instead the cleanup
+/// runs on the async runtime (off the main thread) and only uses `try_lock` on
+/// `power`; if `power` is busy, cleanup is skipped. `transition` is not taken at
+/// all. Overlays are not destroyed here; process exit tears down all windows.
+/// `app.exit(0)` is always reached.
+fn quit_best_effort(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(state) = app.try_state::<AppState>() {
+            match state.power.try_lock() {
+                Ok(mut power) => {
+                    if let Err(err) = power.clear() {
+                        eprintln!("away-shield: quit: power clear failed: {err}");
+                    }
+                }
+                Err(_) => {
+                    eprintln!("away-shield: quit: power busy; skipping power clear");
+                }
+            }
+        }
+        app.exit(0);
+    });
 }

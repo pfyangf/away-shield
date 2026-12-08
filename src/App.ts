@@ -219,6 +219,12 @@ async function mountMain(
   const toggles = document.createElement("div");
   toggles.className = "control-panel__toggles";
 
+  // Refs so tray / hotkey changes (`settings-changed`) can refresh the panel.
+  const boolInputs = new Map<
+    "keep_awake" | "display_on" | "hide_titles",
+    HTMLInputElement
+  >();
+
   const addBoolToggle = (
     key: "keep_awake" | "display_on" | "hide_titles",
     label: string,
@@ -231,14 +237,12 @@ async function mountMain(
     const input = document.createElement("input");
     input.type = "checkbox";
     input.checked = settings[key];
+    boolInputs.set(key, input);
     input.addEventListener("change", async () => {
-      settings[key] = input.checked;
-      applyChrome(settings);
-      try {
-        await invoke("update_settings", { next: settings });
-      } catch (err) {
-        subtitle.textContent = `Settings failed: ${String(err)}`;
-      }
+      const checked = input.checked;
+      await pushSettings((next) => {
+        next[key] = checked;
+      });
     });
     row.appendChild(input);
     toggles.appendChild(row);
@@ -261,13 +265,10 @@ async function mountMain(
     themeSelect.appendChild(opt);
   }
   themeSelect.addEventListener("change", async () => {
-    settings.theme = themeSelect.value as UiSettings["theme"];
-    applyChrome(settings);
-    try {
-      await invoke("update_settings", { next: settings });
-    } catch (err) {
-      subtitle.textContent = `Settings failed: ${String(err)}`;
-    }
+    const theme = themeSelect.value as UiSettings["theme"];
+    await pushSettings((next) => {
+      next.theme = theme;
+    });
   });
   themeRow.appendChild(themeSelect);
   toggles.appendChild(themeRow);
@@ -285,18 +286,63 @@ async function mountMain(
     chromeSelect.appendChild(opt);
   }
   chromeSelect.addEventListener("change", async () => {
-    settings.chrome = chromeSelect.value as UiSettings["chrome"];
-    applyChrome(settings);
-    try {
-      await invoke("update_settings", { next: settings });
-    } catch (err) {
-      subtitle.textContent = `Settings failed: ${String(err)}`;
-    }
+    const chrome = chromeSelect.value as UiSettings["chrome"];
+    await pushSettings((next) => {
+      next.chrome = chrome;
+    });
   });
   chromeRow.appendChild(chromeSelect);
   toggles.appendChild(chromeRow);
 
   panel.appendChild(toggles);
+
+  const refreshControls = () => {
+    for (const [key, input] of boolInputs) {
+      input.checked = settings[key];
+    }
+    themeSelect.value = settings.theme;
+    chromeSelect.value = settings.chrome;
+    applyChrome(settings);
+  };
+
+  // Send only the edited field on top of the latest backend settings, so a
+  // tray toggle made since this panel last synced is not overwritten.
+  const pushSettings = async (edit: (next: UiSettings) => void) => {
+    let base = settings;
+    try {
+      base = await loadSettings();
+    } catch {
+      // Non-Tauri / IPC failure: fall back to the local copy.
+    }
+    const next: UiSettings = { ...base };
+    edit(next);
+    settings = next;
+    refreshControls();
+    try {
+      await invoke("update_settings", { next });
+    } catch (err) {
+      subtitle.textContent = `Settings failed: ${String(err)}`;
+    }
+  };
+
+  // Tray menu toggles emit `settings-changed`; keep the panel in sync.
+  try {
+    await listen<UiSettings>("settings-changed", (ev) => {
+      settings = { ...ev.payload };
+      refreshControls();
+    });
+  } catch {
+    // ignore outside Tauri
+  }
+  // Re-sync when the panel regains focus in case an event was missed.
+  window.addEventListener("focus", () => {
+    void loadSettings()
+      .then((latest) => {
+        settings = latest;
+        refreshControls();
+      })
+      .catch(() => {});
+  });
 
   const pinSection = document.createElement("div");
   pinSection.className = "control-panel__pin";
