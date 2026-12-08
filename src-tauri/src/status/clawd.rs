@@ -1,7 +1,8 @@
+use super::clawd_probe::ClawdProbe;
 use super::StatusSource;
 use crate::domain::session::SessionSummary;
 
-/// Clawd on Desk adapter (preferred source).
+/// Clawd on Desk adapter (preferred source). Delegates to the read-only [`ClawdProbe`].
 pub struct ClawdSource;
 
 impl StatusSource for ClawdSource {
@@ -10,7 +11,6 @@ impl StatusSource for ClawdSource {
     }
 
     fn poll(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        // TODO probe (Task 3): discover Clawd's local read-only surface and map its JSON.
-        Ok(vec![])
+        ClawdProbe::from_env().poll()
     }
 }

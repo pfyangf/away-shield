@@ -1,0 +1,14 @@
+{
+  "sessions": [
+    {
+      "id": "1",
+      "agent": "claude-code",
+      "title": "fix wake controller",
+      "status": "waiting_permission",
+      "approval": "Bash",
+      "startedAt": 1700000000000,
+      "unknownTopLevelLikeField": { "nested": true }
+    }
+  ],
+  "generatedBy": "fixture"
+}
