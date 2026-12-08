@@ -11,14 +11,23 @@
 //! - [`UnlockService`] — `unlock_with_pin` / `try_hello` used by the shield UI
 //!   (wired in Task 7/8).
 //!
-//! # Windows Hello
+//! # Windows Hello — deferred for v1
 //!
-//! On Windows, `try_hello` calls
-//! `UserConsentVerifier::CheckAvailabilityAsync` then
-//! `RequestVerificationAsync` (via the `windows` crate). On non-Windows it
-//! returns `Ok(false)`. The path is compiled for Windows targets but has **not**
-//! been exercised on a real Windows Hello device in this environment — treat it
-//! as a real entry point that still needs machine verification (see README).
+//! On Windows, `try_hello` / `try_hello_for_window` check
+//! `UserConsentVerifier` availability and request verification (message
+//! "Unlock Away Shield"). When an owner HWND is supplied,
+//! `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` (desktop
+//! interop, Windows 11 22000+) is used so the prompt is owned by that window; if
+//! the interop is unavailable the call returns `Ok(false)` (PIN fallback)
+//! rather than launching an unowned prompt. Without an owner HWND the static
+//! UWP-style `RequestVerificationAsync` is used as best-effort.
+//!
+//! All waits are bounded (completion handler + timeout, no unbounded
+//! `.join()`), and [`spawn_hello_verification`] runs the flow on a worker
+//! thread so UI callers are not blocked. On non-Windows it returns `Ok(false)`.
+//!
+//! This path has **not** been exercised on a real Windows Hello device; Hello is
+//! deferred for v1 and PIN is the production unlock path (see README).
 
 mod hash;
 
@@ -27,7 +36,10 @@ mod hello;
 #[cfg(windows)]
 mod windows_store;
 
+use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
+#[cfg(not(windows))]
+use std::time::Duration;
 
 pub use hash::{hash_pin, verify_pin_hash};
 
@@ -126,19 +138,61 @@ impl<S: PinStore> UnlockService<S> {
         self.store.verify_pin(pin)
     }
 
-    /// Attempt Windows Hello verification.
+    /// Attempt Windows Hello verification without an owner window.
+    ///
+    /// Prefer [`Self::try_hello_for_window`] with the shield overlay HWND on
+    /// desktop Windows. See module docs ("Windows Hello — deferred for v1").
+    pub fn try_hello(&self) -> anyhow::Result<bool> {
+        self.try_hello_for_window(None)
+    }
+
+    /// Attempt Windows Hello verification, associating the system prompt with
+    /// `owner_hwnd` (a Win32 HWND passed as `isize`) when provided.
     ///
     /// - Non-Windows: always `Ok(false)`.
-    /// - Windows: calls `UserConsentVerifier` (availability check + prompt).
-    ///   Returns `Ok(true)` only when the OS reports `Verified`.
-    pub fn try_hello(&self) -> anyhow::Result<bool> {
+    /// - Windows: availability check + prompt (desktop interop when an owner
+    ///   HWND is given). Returns `Ok(true)` only when the OS reports `Verified`;
+    ///   cancel / unavailable / timeout / interop failure → `Ok(false)`.
+    ///
+    /// The wait is bounded by [`HELLO_PROMPT_TIMEOUT`], but it still blocks the
+    /// calling thread until then. UI callers should use
+    /// [`spawn_hello_verification`] instead.
+    pub fn try_hello_for_window(&self, owner_hwnd: Option<isize>) -> anyhow::Result<bool> {
         #[cfg(windows)]
         {
-            hello::request_verification()
+            hello::request_verification(owner_hwnd)
         }
         #[cfg(not(windows))]
         {
+            let _ = owner_hwnd;
             Ok(false)
         }
+    }
+}
+
+#[cfg(windows)]
+pub use hello::{HELLO_MESSAGE, HELLO_PROMPT_TIMEOUT};
+
+/// Upper bound for waiting on the interactive Hello prompt (Windows).
+#[cfg(not(windows))]
+pub const HELLO_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Run Windows Hello verification on a dedicated worker thread and return a
+/// receiver that yields exactly one result. The caller (UI thread / PIN pad) is
+/// not blocked. `owner_hwnd` is the Win32 HWND (as `isize`) that should own the
+/// prompt. Non-Windows: yields `Ok(false)` immediately.
+pub fn spawn_hello_verification(
+    owner_hwnd: Option<isize>,
+) -> anyhow::Result<Receiver<anyhow::Result<bool>>> {
+    #[cfg(windows)]
+    {
+        hello::spawn_hello_verification(owner_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = owner_hwnd;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let _ = tx.send(Ok(false));
+        Ok(rx)
     }
 }

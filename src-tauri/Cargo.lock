@@ -119,6 +119,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "windows",
+ "windows-future",
 ]
 
 [[package]]

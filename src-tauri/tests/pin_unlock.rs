@@ -60,3 +60,21 @@ fn changing_pin_replaces_previous() {
     assert!(!store.verify_pin("1111").unwrap());
     assert!(store.verify_pin("2222").unwrap());
 }
+
+#[cfg(not(windows))]
+#[test]
+fn try_hello_for_window_returns_false_on_non_windows() {
+    let service = UnlockService::new(MemoryPinStore::default());
+    assert!(!service.try_hello_for_window(Some(0x1234)).unwrap());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn spawn_hello_verification_yields_false_on_non_windows() {
+    let rx = away_shield_lib::unlock::spawn_hello_verification(None).unwrap();
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("hello worker should report")
+        .unwrap();
+    assert!(!result);
+}

@@ -10,8 +10,8 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Security::Credentials::{
-    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE,
-    CRED_TYPE_GENERIC,
+    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 /// Target name shown in Credential Manager for the Away Shield PIN hash.
@@ -130,10 +130,13 @@ fn read_credential(target: &str) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 /// Best-effort delete (e.g. settings "clear PIN"). Not used by verify path.
+/// Deleting a PIN that was never set succeeds (missing credential is not an error).
 #[allow(dead_code)]
 pub fn delete_pin_credential() -> anyhow::Result<()> {
     let target_w = to_wide_null(CREDENTIAL_TARGET);
-    unsafe { CredDeleteW(PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, None) }
-        .context("CredDeleteW failed")?;
-    Ok(())
+    match unsafe { CredDeleteW(PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, None) } {
+        Ok(()) => Ok(()),
+        Err(err) if err.code().0 == HRESULT_ERROR_NOT_FOUND => Ok(()),
+        Err(err) => Err(anyhow!("CredDeleteW failed: {err}")),
+    }
 }

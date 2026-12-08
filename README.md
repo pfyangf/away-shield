@@ -79,14 +79,15 @@ Known limits: `Win+L` / Start → Lock always wins. Group Policy / MDM "Interact
 
 Away Shield unlock is **app-level** (it does not replace the Windows sign-in lock screen).
 
-- **App PIN:** hashed with **Argon2id** (`argon2` crate, PHC string). Never stored in cleartext. On Windows the hash is persisted via **Credential Manager** (`CredWrite` / `CredRead`, `CRED_TYPE_GENERIC`, target `AwayShield/AppPin`); Credential Manager encrypts the blob with the user logon secret (DPAPI). Tests and non-Windows builds use an in-memory store.
-- **Windows Hello:** `UnlockService::try_hello` calls `UserConsentVerifier::CheckAvailabilityAsync` then `RequestVerificationAsync` (message: "Unlock Away Shield") through the `windows` crate. On non-Windows hosts it returns `Ok(false)`.
+- **App PIN (production-ready v1 unlock path):** hashed with **Argon2id** (`argon2` crate, PHC string). Never stored in cleartext. On Windows the hash is persisted via **Credential Manager** (`CredWrite` / `CredRead`, `CRED_TYPE_GENERIC`, target `AwayShield/AppPin`); Credential Manager encrypts the blob with the user logon secret (DPAPI). Tests and non-Windows builds use an in-memory store.
+- **Windows Hello — deferred:** `UnlockService::try_hello_for_window(owner_hwnd)` checks `UserConsentVerifier` availability and requests verification (message: "Unlock Away Shield") through the `windows` crate. When an owner HWND is passed (e.g. the shield overlay), it uses the desktop interop `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` (Windows 11 build 22000+) so the prompt is owned by that window. If the interop is unavailable or fails, or the HWND is invalid, it returns `Ok(false)` and the UI falls back to PIN; it does **not** open an unowned prompt that could land behind the topmost overlays. `try_hello()` (no owner) uses the static UWP-style `RequestVerificationAsync` as best-effort. On non-Windows hosts both return `Ok(false)`.
+- **No UI freeze:** Hello waits are bounded (completion handler + timeout: 10 s availability, 120 s prompt; timeout → `Ok(false)`), and `spawn_hello_verification(owner_hwnd)` runs the flow on a worker thread and returns a receiver. UI callers (Task 7) should use the worker path.
 
-### Hello readiness (progressive enhancement)
+### Hello status: deferred
 
-The Hello call path is compiled into Windows builds, but **this Linux CI environment cannot exercise a real Hello prompt**. Until a Windows 10/11 machine with Hello enrolled confirms the prompt and `Verified` result, treat Hello as **compiled entry-point / progressive enhancement** and rely on the PIN path for unlock. Manual checklist:
+**Windows Hello is deferred for v1** until the desktop HWND interop is verified and the prompt is tested on a real Windows device: [#1 — Windows Hello unlock deferred](https://github.com/pfyangf/away-shield/issues/1). Until that issue is closed, PIN is the only supported unlock method; Hello is a compiled, best-effort entry point (progressive enhancement), not a supported feature. Manual checklist for closing the issue:
 
-1. Enroll Windows Hello (PIN / face / fingerprint) for the current user.
-2. Set an Away Shield app PIN, lock the shield, tap Hello — the system consent UI should appear.
-3. Confirm success unlocks all overlays; cancel / unavailable falls back to the PIN pad without crashing.
+1. Enroll Windows Hello (PIN / face / fingerprint) for the current user on Windows 11 (build 22000+).
+2. Set an Away Shield app PIN, lock the shield, tap Hello with the overlay HWND passed — the system consent UI should appear **above** the topmost overlays and take focus.
+3. Confirm success unlocks all overlays; cancel / unavailable / timeout falls back to the PIN pad without freezing it or crashing.
 4. Confirm Credential Manager shows `AwayShield/AppPin` after setting a PIN, and that a wrong PIN is rejected.
