@@ -1,13 +1,13 @@
 use crate::domain::session::SessionSummary;
 
 /// A local, read-only provider of AI session summaries (Clawd, Claude Code, Codex, ...).
-pub trait StatusSource {
+pub trait StatusSource: Send + Sync {
     fn name(&self) -> &str;
     fn poll(&self) -> anyhow::Result<Vec<SessionSummary>>;
 }
 
 /// Merged result of one status poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StatusSnapshot {
     pub source: String,
     pub sessions: Vec<SessionSummary>,

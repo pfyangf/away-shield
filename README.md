@@ -14,6 +14,7 @@ Complements [Clawd on Desk](https://github.com/rullerzhou-afk/clawd-on-desk): Cl
 | --- | --- |
 | [Design v1](docs/design/v1.md) | Product goals, UI, status sources, unlock / power, and non-goals |
 | [Implementation plan v1](docs/plans/2026-12-08-v1-implementation.md) | Task-by-task build plan (Tauri 2 + Rust) |
+| [Manual QA (Windows)](docs/design/manual-qa.md) | Overlay / PIN / theme checklist (results pending) |
 
 ## Layout
 
@@ -30,6 +31,7 @@ away-shield/
 ├── src/                    # webview UI (TypeScript)
 │   ├── main.ts
 │   ├── App.ts
+│   ├── StageCard.ts / PinPad.ts / focus.ts
 │   └── styles.css
 └── src-tauri/              # Rust core (library crate `away_shield_lib`)
     ├── Cargo.toml
@@ -37,10 +39,14 @@ away-shield/
     ├── capabilities/
     ├── icons/
     ├── src/
-    │   ├── lib.rs
+    │   ├── lib.rs          # Tauri commands: lock / unlock_pin / status / settings
     │   ├── main.rs
-    │   └── domain/         # session + settings types, focus rules
-    └── tests/              # Rust integration tests (session_focus)
+    │   ├── domain/         # session + settings types, focus rules
+    │   ├── status/         # Clawd-first hub + fallbacks
+    │   ├── power/          # keep-awake + idle-lock mitigation
+    │   ├── unlock/         # PIN (+ deferred Hello)
+    │   └── shield/         # multi-monitor overlay windows
+    └── tests/              # Rust integration tests
 ```
 
 ## Development

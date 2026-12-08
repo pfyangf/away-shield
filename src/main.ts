@@ -1,9 +1,9 @@
-import { mountApp } from "./App";
+import { mountApp } from "./App.ts";
 import "./styles.css";
 
 window.addEventListener("DOMContentLoaded", () => {
   const root = document.querySelector<HTMLElement>("#app");
   if (root) {
-    mountApp(root);
+    void mountApp(root);
   }
 });
