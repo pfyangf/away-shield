@@ -9,14 +9,19 @@ Environment for automated work: Linux CI / box (cross-compile only). **All items
 | # | Check | Result | Notes |
 | --- | --- | --- | --- |
 | 1 | Lock (control panel button; later tray/hotkey) covers **all** connected monitors with always-on-top overlays | pending | |
-| 2 | Cannot type into Notepad (or IDE) behind the overlay; pointer clicks do not reach desktop apps | pending | |
+| 2 | Cannot type into Notepad (or IDE) behind the overlay; pointer clicks do not reach desktop apps | pending | CloseRequested while locked should refuse overlay dismiss |
 | 3 | A `waiting_approval` session owns the centered stage card with amber high-contrast treatment | pending | Use Clawd or a fallback status file |
 | 4 | **Hide task titles** strips title text (tool name only) | pending | Toggle in control panel before lock |
-| 5 | Correct **PIN** unlocks and tears down every monitor overlay; wrong PIN stays locked | pending | Hello deferred — issue #1 |
+| 5 | Correct **PIN** unlocks and tears down every monitor overlay; wrong PIN stays locked | pending | Hello deferred — issue #1. Lock refused until PIN is set in control panel |
 | 6 | Light / Dark theme switch updates overlay chrome | pending | |
-| 7 | Frost chrome default: desktop faintly visible, code unreadable | pending | |
-| 8 | Keep-awake on lock; power assertions clear on unlock (`powercfg /requests`) | pending | |
-| 9 | Secondary monitors show frost sinks without a second PIN pad (unlock from primary is enough) | pending | |
+| 7 | Frost chrome default: desktop faintly visible, code unreadable (OS **Acrylic** via Tauri effects) | pending | CSS tint alone is not enough; confirm acrylic on Win10/11 |
+| 8 | Keep-awake on lock; power assertions clear on unlock (`powercfg /requests`) | pending | Failed lock must not leave keep-awake on |
+| 9 | Secondary monitors show frost sinks without a second PIN pad (unlock from primary is enough) | pending | **Accepted for v1**: PIN pad is primary-monitor only; secondary monitors are blank input sinks. Sit at / focus the primary to unlock, or use the keyboard once the primary overlay holds focus. |
+
+### v1 design notes (accepted)
+
+- **Primary-only PIN pad**: sinks stay blank frost. Revisit multi-monitor PIN pads only if manual QA shows unlock is hard from a secondary seat.
+- **Async lock/unlock commands**: required on Windows to avoid WebView2 create/close deadlocks from sync IPC.
 
 ## How to exercise status without Clawd
 

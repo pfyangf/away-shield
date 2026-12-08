@@ -5,11 +5,17 @@
 //! area) so the taskbar is covered when the platform allows it. The primary
 //! monitor gets label [`PRIMARY_LABEL`]; others get `shield-sink-{i}`.
 //!
-//! Linux / CI: the same Tauri APIs are used. If monitor enumeration fails or
-//! returns empty, a single primary overlay is created as a best-effort stub so
-//! commands and the UI remain testable. Real input-blocking QA is Windows-only
-//! (see `docs/design/manual-qa.md`).
+//! Callers must invoke [`show_overlays`] / [`hide_overlays`] from **async** Tauri
+//! commands (or off the sync IPC path) so Windows WebView2 window creation does
+//! not deadlock.
+//!
+//! Linux / CI: the same Tauri APIs are used. Acrylic/backdrop effects are
+//! unsupported on Linux and fail open (tint-only CSS). If monitor enumeration
+//! fails or returns empty, a single primary overlay is created as a best-effort
+//! stub. Real input-blocking QA is Windows-only (see `docs/design/manual-qa.md`).
 
+use crate::domain::settings::{Chrome, Theme};
+use tauri::window::{Color, Effect, EffectsBuilder};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 /// Window label for the primary overlay (stage card + PIN).
@@ -46,8 +52,13 @@ pub fn hide_overlays<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 
 /// Create per-monitor overlay windows. Returns the labels that were created.
 ///
-/// Hides the main control window while overlays are up.
-pub fn show_overlays<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<String>, String> {
+/// Hides the main control window while overlays are up. On failure after any
+/// window was created, callers must roll back via [`hide_overlays`] (and power).
+pub fn show_overlays<R: Runtime>(
+    app: &AppHandle<R>,
+    chrome: Chrome,
+    theme: Theme,
+) -> Result<Vec<String>, String> {
     hide_overlays(app)?;
 
     let monitors = match app.available_monitors() {
@@ -62,7 +73,7 @@ pub fn show_overlays<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<String>, Stri
     if monitors.is_empty() {
         // Graceful stub: single primary overlay (Linux/CI without displays).
         let label = PRIMARY_LABEL.to_string();
-        build_overlay(app, &label, None, true)?;
+        build_overlay(app, &label, None, true, chrome, theme)?;
         labels.push(label);
     } else {
         let mut primary_assigned = false;
@@ -79,15 +90,23 @@ pub fn show_overlays<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<String>, Stri
             }
             let label = if is_primary {
                 PRIMARY_LABEL.to_string()
+            } else if !primary_assigned && i == monitors.len() - 1 {
+                // Ensure a primary exists even if primary_monitor() did not match.
+                primary_assigned = true;
+                PRIMARY_LABEL.to_string()
             } else {
                 sink_label(i)
             };
-            build_overlay(app, &label, Some(monitor), is_primary)?;
+            if let Err(err) = build_overlay(app, &label, Some(monitor), is_primary || label == PRIMARY_LABEL, chrome, theme)
+            {
+                let _ = hide_overlays(app);
+                return Err(err);
+            }
             labels.push(label);
         }
         if !primary_assigned {
-            // Rename first sink conceptually — ensure a primary exists.
-            // (Should not happen; i==0 fallback above covers empty primary.)
+            let _ = hide_overlays(app);
+            return Err("no primary monitor overlay could be assigned".to_string());
         }
     }
 
@@ -98,11 +117,46 @@ pub fn show_overlays<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<String>, Stri
     Ok(labels)
 }
 
+fn frost_effect_color(theme: Theme) -> Color {
+    match theme {
+        Theme::Dark => Color(8, 12, 22, 140),
+        Theme::Light => Color(230, 236, 248, 150),
+    }
+}
+
+fn apply_chrome_effects<R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'_, R, M>,
+    chrome: Chrome,
+    theme: Theme,
+) -> WebviewWindowBuilder<'_, R, M> {
+    match chrome {
+        Chrome::Frost => {
+            // OS acrylic blur (Windows). Linux: unsupported, builder is a no-op /
+            // ignored by the platform; CSS tint remains as fallback.
+            builder.effects(
+                EffectsBuilder::new()
+                    .effect(Effect::Acrylic)
+                    .color(frost_effect_color(theme))
+                    .build(),
+            )
+        }
+        Chrome::Transparent => builder.effects(
+            EffectsBuilder::new()
+                .effect(Effect::Blur)
+                .color(Color(0, 0, 0, 40))
+                .build(),
+        ),
+        Chrome::Wallpaper => builder,
+    }
+}
+
 fn build_overlay<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     monitor: Option<&tauri::Monitor>,
     focused: bool,
+    chrome: Chrome,
+    theme: Theme,
 ) -> Result<(), String> {
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title("Away Shield")
@@ -117,6 +171,8 @@ fn build_overlay<R: Runtime>(
         .visible(true)
         .focused(focused)
         .background_color(tauri::window::Color(0, 0, 0, 0));
+
+    builder = apply_chrome_effects(builder, chrome, theme);
 
     if let Some(monitor) = monitor {
         let scale = monitor.scale_factor();

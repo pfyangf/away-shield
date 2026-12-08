@@ -4,6 +4,9 @@
  * - `main`: unlocked control panel (Lock, settings, set PIN)
  * - `shield-primary`: stage card + PIN pad while locked
  * - `shield-sink-*`: blank frost input sink
+ *
+ * PIN policy: lock requires a PIN already set from the control panel.
+ * The overlay only unlocks via unlock_pin — it never calls set_pin.
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -117,47 +120,22 @@ async function mountPrimary(
     void refreshCard();
   }, POLL_MS);
 
-  let hasPin = false;
-  try {
-    hasPin = await invoke<boolean>("has_pin");
-  } catch {
-    hasPin = false;
-  }
-
-  const remountPad = (pinConfigured: boolean) => {
-    destroyPinPad(pinHost);
-    renderPinPad(pinHost, {
-      mode: pinConfigured ? "unlock" : "set",
-      hasPin: pinConfigured,
-      onSetPin: async (pin) => {
-        try {
-          await invoke("set_pin", { pin });
-          hasPin = true;
+  // Overlay unlock only — never set_pin here (backend also rejects while locked).
+  destroyPinPad(pinHost);
+  renderPinPad(pinHost, {
+    onSubmit: async (pin) => {
+      try {
+        const ok = await invoke<boolean>("unlock_pin", { pin });
+        if (ok) {
+          window.clearInterval(timer);
           return "ok";
-        } catch {
-          return "error";
         }
-      },
-      onSubmit: async (pin) => {
-        try {
-          if (!hasPin) {
-            await invoke("set_pin", { pin });
-            hasPin = true;
-          }
-          const ok = await invoke<boolean>("unlock_pin", { pin });
-          if (ok) {
-            window.clearInterval(timer);
-            return "ok";
-          }
-          return "mismatch";
-        } catch {
-          return "error";
-        }
-      },
-    });
-  };
-
-  remountPad(hasPin);
+        return "mismatch";
+      } catch {
+        return "error";
+      }
+    },
+  });
 
   try {
     await listen<UiSettings>("settings-changed", (ev) => {
@@ -187,11 +165,22 @@ async function mountMain(
     "Lock the desk, keep agents awake, glance at session status.";
   panel.appendChild(subtitle);
 
+  let pinConfigured = false;
+  try {
+    pinConfigured = await invoke<boolean>("has_pin");
+  } catch {
+    pinConfigured = false;
+  }
+
   const lockBtn = document.createElement("button");
   lockBtn.type = "button";
   lockBtn.className = "control-panel__lock";
   lockBtn.textContent = "Lock";
   lockBtn.addEventListener("click", async () => {
+    if (!pinConfigured) {
+      subtitle.textContent = "Set an app PIN before locking";
+      return;
+    }
     lockBtn.disabled = true;
     try {
       await invoke("lock");
@@ -287,16 +276,29 @@ async function mountMain(
   const pinSection = document.createElement("div");
   pinSection.className = "control-panel__pin";
   const pinLabel = document.createElement("div");
-  pinLabel.textContent = "App PIN";
+  pinLabel.textContent = pinConfigured
+    ? "Change app PIN"
+    : "Set app PIN (required before lock)";
   pinSection.appendChild(pinLabel);
+
+  const currentPinInput = document.createElement("input");
+  currentPinInput.type = "password";
+  currentPinInput.inputMode = "numeric";
+  currentPinInput.placeholder = "Current PIN";
+  currentPinInput.hidden = !pinConfigured;
+  pinSection.appendChild(currentPinInput);
+
   const pinInput = document.createElement("input");
   pinInput.type = "password";
   pinInput.inputMode = "numeric";
-  pinInput.placeholder = "Set or change PIN (4+ digits)";
+  pinInput.placeholder = pinConfigured
+    ? "New PIN (4+ digits)"
+    : "PIN (4+ digits)";
   pinSection.appendChild(pinInput);
+
   const pinBtn = document.createElement("button");
   pinBtn.type = "button";
-  pinBtn.textContent = "Save PIN";
+  pinBtn.textContent = pinConfigured ? "Change PIN" : "Save PIN";
   pinBtn.addEventListener("click", async () => {
     const pin = pinInput.value;
     if (pin.length < 4) {
@@ -304,9 +306,19 @@ async function mountMain(
       return;
     }
     try {
-      await invoke("set_pin", { pin });
-      subtitle.textContent = "PIN saved";
+      const payload: { pin: string; current_pin?: string } = { pin };
+      if (pinConfigured) {
+        payload.current_pin = currentPinInput.value;
+      }
+      await invoke("set_pin", payload);
+      pinConfigured = true;
+      pinLabel.textContent = "Change app PIN";
+      pinBtn.textContent = "Change PIN";
+      pinInput.placeholder = "New PIN (4+ digits)";
+      currentPinInput.hidden = false;
+      currentPinInput.value = "";
       pinInput.value = "";
+      subtitle.textContent = "PIN saved — you can lock now";
     } catch (err) {
       subtitle.textContent = `PIN save failed: ${String(err)}`;
     }
@@ -317,7 +329,7 @@ async function mountMain(
   const note = document.createElement("p");
   note.className = "control-panel__note";
   note.textContent =
-    "Windows Hello unlock is deferred (see issue #1). PIN is the supported unlock path. Tray / hotkey arrive in Task 8.";
+    "Windows Hello unlock is deferred (see issue #1). PIN is the supported unlock path. Tray / hotkey arrive in Task 8. Secondary monitors are frost sinks; enter PIN on the primary (v1).";
   panel.appendChild(note);
 
   root.appendChild(panel);

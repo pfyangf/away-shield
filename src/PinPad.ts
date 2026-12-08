@@ -1,11 +1,9 @@
 export interface PinPadOptions {
-  mode: "unlock" | "set";
-  hasPin: boolean;
+  /** Unlock-only. Overlay never sets a PIN (see App + set_pin command policy). */
   onSubmit: (pin: string) => Promise<"ok" | "mismatch" | "error">;
-  onSetPin?: (pin: string) => Promise<"ok" | "error">;
 }
 
-/** Numeric PIN pad for unlock (and first-time set when no PIN exists). */
+/** Numeric PIN pad for unlock while the shield is locked. */
 export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
   host.innerHTML = "";
   host.className = "pin-pad";
@@ -13,14 +11,13 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
   let buffer = "";
   const status = document.createElement("div");
   status.className = "pin-pad__status";
-  status.textContent = options.hasPin
-    ? "Enter PIN to unlock"
-    : "Set an app PIN";
+  status.textContent = "Enter PIN to unlock";
 
   const dots = document.createElement("div");
   dots.className = "pin-pad__dots";
   const refreshDots = () => {
-    dots.textContent = buffer.length === 0 ? "····" : "•".repeat(Math.min(buffer.length, 12));
+    dots.textContent =
+      buffer.length === 0 ? "····" : "•".repeat(Math.min(buffer.length, 12));
   };
   refreshDots();
 
@@ -31,7 +28,7 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
     if (buffer.length >= 12) return;
     buffer += ch;
     refreshDots();
-    status.textContent = options.hasPin ? "Enter PIN to unlock" : "Set an app PIN";
+    status.textContent = "Enter PIN to unlock";
     status.classList.remove("pin-pad__status--error");
   };
 
@@ -48,15 +45,6 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
     }
     status.textContent = "Checking…";
     try {
-      if (!options.hasPin && options.onSetPin) {
-        const setResult = await options.onSetPin(buffer);
-        if (setResult !== "ok") {
-          status.textContent = "Could not save PIN";
-          status.classList.add("pin-pad__status--error");
-          return;
-        }
-        // After setting, also unlock/clear lock path via onSubmit with same PIN.
-      }
       const result = await options.onSubmit(buffer);
       if (result === "ok") {
         status.textContent = "Unlocked";
@@ -110,7 +98,8 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
     }
   };
   window.addEventListener("keydown", onKey);
-  (host as HTMLElement & { __pinKeyHandler?: (ev: KeyboardEvent) => void }).__pinKeyHandler = onKey;
+  (host as HTMLElement & { __pinKeyHandler?: (ev: KeyboardEvent) => void }).__pinKeyHandler =
+    onKey;
 }
 
 export function destroyPinPad(host: HTMLElement): void {
