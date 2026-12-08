@@ -1,5 +1,18 @@
+# Local brainstorm / tooling
 .superpowers/
+
+# Build / deps (reserved)
 node_modules/
-target/
 dist/
+build/
+target/
+.cargo/
+.venv/
+__pycache__/
+
+# OS / editor
+.DS_Store
+Thumbs.db
 *.log
+.idea/
+.vscode/
