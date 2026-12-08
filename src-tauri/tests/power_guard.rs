@@ -127,3 +127,47 @@ fn execution_state_flags_match_policy() {
     assert_eq!(ES_DISPLAY_REQUIRED, 0x0000_0002);
     assert_eq!(ES_CONTINUOUS, 0x8000_0000);
 }
+
+#[test]
+fn idle_nudge_requested_while_keep_awake_with_display_off() {
+    use away_shield_lib::power::{
+        idle_nudge_plan, IdleNudgePlan, IDLE_NUDGE_AFTER, IDLE_NUDGE_DELTAS,
+    };
+    use std::time::Duration;
+
+    // Default policy: keep-awake ON, display-on OFF, idle >= 60 s → nudge.
+    assert_eq!(
+        idle_nudge_plan(true, false, Some(IDLE_NUDGE_AFTER)),
+        IdleNudgePlan::Nudge
+    );
+    assert_eq!(
+        idle_nudge_plan(true, false, Some(Duration::from_secs(600))),
+        IdleNudgePlan::Nudge
+    );
+    // display_on does not change the decision.
+    assert_eq!(
+        idle_nudge_plan(true, true, Some(IDLE_NUDGE_AFTER)),
+        IdleNudgePlan::Nudge
+    );
+    // Recent input, unknown idle time, or keep-awake off → no nudge.
+    assert_eq!(
+        idle_nudge_plan(
+            true,
+            false,
+            Some(IDLE_NUDGE_AFTER - Duration::from_millis(1))
+        ),
+        IdleNudgePlan::Skip
+    );
+    assert_eq!(idle_nudge_plan(true, false, None), IdleNudgePlan::Skip);
+    assert_eq!(
+        idle_nudge_plan(false, false, Some(Duration::from_secs(600))),
+        IdleNudgePlan::Skip
+    );
+
+    // Deltas are non-zero (Windows drops zero-delta relative moves) and cancel out.
+    assert!(IDLE_NUDGE_DELTAS.iter().all(|&(dx, dy)| dx != 0 || dy != 0));
+    let (sx, sy) = IDLE_NUDGE_DELTAS
+        .iter()
+        .fold((0, 0), |(x, y), (dx, dy)| (x + dx, y + dy));
+    assert_eq!((sx, sy), (0, 0));
+}

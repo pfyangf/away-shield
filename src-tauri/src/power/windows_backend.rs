@@ -26,7 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    execution_state_flags, PowerBackend, ES_CONTINUOUS, IDLE_NUDGE_AFTER, REFRESH_INTERVAL,
+    execution_state_flags, idle_nudge_plan, IdleNudgePlan, PowerBackend, ES_CONTINUOUS,
+    IDLE_NUDGE_DELTAS, REFRESH_INTERVAL,
 };
 
 /// `POWER_REQUEST_CONTEXT_VERSION` (lives in `Win32_System_SystemServices`; value is 0).
@@ -182,9 +183,9 @@ impl WorkerState {
             return;
         };
         set_execution_state(execution_state_flags(keep_awake, display_on));
-        // Only nudge when display-on is requested: injected input also resets the
-        // *display* idle timer, which would silently defeat "display always-on OFF".
-        if display_on && idle_for().is_some_and(|idle| idle >= IDLE_NUDGE_AFTER) {
+        // Best-effort idle-lock mitigation: nudge while keep-awake is active,
+        // independent of display-on (see `idle_nudge_plan`).
+        if idle_nudge_plan(keep_awake, display_on, idle_for()) == IdleNudgePlan::Nudge {
             nudge_last_input();
         }
     }
@@ -317,18 +318,19 @@ fn idle_for() -> Option<Duration> {
     )))
 }
 
-/// Inject a zero-delta mouse move to reset the last-input tick (no pointer motion).
+/// Inject [`IDLE_NUDGE_DELTAS`] (relative `+1` px, then `-1` px) as one `SendInput`
+/// batch, best-effort attempt to reset the last-input tick without net pointer motion.
 fn nudge_last_input() {
-    let input = INPUT {
+    let inputs = IDLE_NUDGE_DELTAS.map(|(dx, dy)| INPUT {
         r#type: windows::Win32::UI::Input::KeyboardAndMouse::INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
+                dx,
+                dy,
                 dwFlags: MOUSEEVENTF_MOVE,
                 ..Default::default()
             },
         },
-    };
-    let _ = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    });
+    let _ = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 }
