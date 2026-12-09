@@ -1,0 +1,98 @@
+# Build Away Shield Windows installers (NSIS .exe and MSI) on a GitHub-hosted
+# Windows runner. The installers are UNSIGNED: Windows SmartScreen may warn
+# "Windows protected your PC" / unknown publisher — choose More info → Run anyway.
+#
+# Triggers (intentionally narrow — no branch push builds):
+#   - workflow_dispatch (Actions tab → Run workflow)
+#   - push of tags matching v* (e.g. v0.1.0). Does NOT create or move tags.
+#
+# On a v* tag run, installers are attached to a DRAFT GitHub Release only
+# (releaseDraft: true). Nothing is published as a formal release automatically.
+name: Windows installer
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows NSIS/MSI (unsigned)
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Note unsigned build (SmartScreen)
+        shell: bash
+        run: |
+          {
+            echo "## Away Shield Windows installer"
+            echo
+            echo "- Build is **unsigned** (no code signing certificate)."
+            echo "- Windows may show a **SmartScreen** warning (unknown publisher)."
+            echo "- Users: More info → Run anyway."
+            echo "- Artifacts: NSIS \`.exe\` and/or MSI under \`src-tauri/target/release/bundle/\`."
+            echo "- This workflow does not create or move git tags."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs beforeBuildCommand (tsc + vite), compiles Rust, bundles NSIS + MSI.
+      # --no-sign: skip code signing; installers remain unsigned.
+      - name: Build Tauri Windows installers (unsigned)
+        run: npm run tauri -- build --bundles nsis,msi --no-sign
+
+      - name: Upload Windows installers (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: away-shield-windows-unsigned
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/msi/*.msi
+
+      - name: Attach installers to DRAFT GitHub Release (tag runs only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          body: |
+            Draft release for `${{ github.ref_name }}`.
+
+            **Unsigned** Windows installers — SmartScreen may warn about an unknown publisher.
+            Choose More info → Run again / Run anyway. Not verified as a published formal release.
+          files: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/msi/*.msi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
