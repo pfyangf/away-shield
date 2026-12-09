@@ -326,6 +326,15 @@ fn is_locked(state: State<'_, AppState>) -> Result<bool, String> {
         .map_err(|_| "lock poisoned".to_string())
 }
 
+/// Read `AppState.locked` for a window; `false` if state is unavailable or poisoned
+/// (fail safe: never reclaim focus when the lock state is unknown).
+fn is_locked_flag<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
+    window
+        .try_state::<AppState>()
+        .and_then(|s| s.locked.lock().ok().map(|g| *g))
+        .unwrap_or(false)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Settings are loaded in setup once we have app_config_dir; start with defaults.
@@ -396,6 +405,24 @@ pub fn run() {
                     if window.label() == shield::MAIN_LABEL {
                         api.prevent_close();
                         let _ = window.hide();
+                    }
+                }
+                // Issue #2: while locked, input only stays in the overlays while
+                // an overlay is the foreground window. If an overlay reports
+                // losing focus, ask the primary shield to take it back.
+                // On Windows this event is delivered from the event-loop queue
+                // (WebView2 LostFocus is proxied), so calling set_focus here is
+                // not re-entrant with the WebView2 callback.
+                WindowEvent::Focused(focused) => {
+                    let action = shield::focus::focus_reclaim_action(
+                        is_locked_flag(window),
+                        window.label(),
+                        *focused,
+                    );
+                    if let Some(target) = shield::focus::reclaim_target(action) {
+                        if let Some(primary) = window.app_handle().get_webview_window(target) {
+                            let _ = primary.set_focus();
+                        }
                     }
                 }
                 _ => {}

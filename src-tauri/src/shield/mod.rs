@@ -15,6 +15,8 @@
 //! stub. Real input-blocking QA is Windows-only (see `docs/design/manual-qa.md`).
 
 use crate::domain::settings::{Chrome, Theme};
+
+pub mod focus;
 use tauri::window::{Color, Effect, EffectsBuilder};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
