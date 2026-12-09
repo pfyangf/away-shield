@@ -17,8 +17,10 @@
         "title": "Away Shield",
         "width": 800,
         "height": 600,
-        "transparent": true,
-        "decorations": true
+        "transparent": false,
+        "decorations": true,
+        "shadow": true,
+        "backgroundColor": "#0b1020"
       }
     ],
     "security": {

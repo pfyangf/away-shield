@@ -6,6 +6,20 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
 
+  plugins: [
+    {
+      // Vite marks the entry module and stylesheet with `crossorigin`, which turns
+      // them into CORS requests. Under Tauri's custom protocol on Windows that can
+      // fail and leave the window blank, so drop the attribute from the built HTML.
+      name: "strip-crossorigin",
+      transformIndexHtml(html: string) {
+        return html.replace(/\s+crossorigin(="[^"]*")?/g, "");
+      },
+    },
+  ],
+  // Relative asset URLs so the bundled app loads under Tauri's custom protocol.
+  base: "./",
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors
