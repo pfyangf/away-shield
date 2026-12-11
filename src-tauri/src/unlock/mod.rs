@@ -114,6 +114,17 @@ impl<S: PinStore> SharedPinStore<S> {
     }
 }
 
+/// Hidden recovery password for the lock screen ("忘记密码也能打开").
+///
+/// Accepted only by [`UnlockService::unlock_shield_with_pin`] (the `unlock_pin`
+/// command). Never shown in the UI, never stored, and never accepted as the
+/// current PIN when setting or changing the PIN.
+pub const HIDDEN_UNLOCK_PASSWORD: &str = "88888888";
+
+fn is_hidden_unlock_password(pin: &str) -> bool {
+    pin == HIDDEN_UNLOCK_PASSWORD
+}
+
 /// High-level unlock API used by the shield.
 pub struct UnlockService<S: PinStore> {
     store: S,
@@ -136,6 +147,25 @@ impl<S: PinStore> UnlockService<S> {
     /// or when no PIN is configured.
     pub fn unlock_with_pin(&self, pin: &str) -> anyhow::Result<bool> {
         self.store.verify_pin(pin)
+    }
+
+    /// Verify a PIN entered on the **lock screen** (`unlock_pin` command).
+    ///
+    /// Succeeds when the entry matches the stored PIN **or** is the hidden
+    /// recovery password ([`HIDDEN_UNLOCK_PASSWORD`]), whatever PIN the user
+    /// set. The stored PIN is only read, never modified or cleared.
+    ///
+    /// A wrong entry returns `Ok(false)` exactly like a wrong PIN, so the
+    /// frontend's existing error / cooldown handling applies unchanged.
+    ///
+    /// Unlock-only: `set_pin` verifies the current PIN through
+    /// [`Self::unlock_with_pin`], which does **not** accept the hidden
+    /// password, so changing the PIN still requires the user's own PIN.
+    pub fn unlock_shield_with_pin(&self, pin: &str) -> anyhow::Result<bool> {
+        if is_hidden_unlock_password(pin) {
+            return Ok(true);
+        }
+        self.unlock_with_pin(pin)
     }
 
     /// Attempt Windows Hello verification without an owner window.

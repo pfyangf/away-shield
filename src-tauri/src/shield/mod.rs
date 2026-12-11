@@ -202,6 +202,22 @@ fn build_overlay<R: Runtime>(
     Ok(())
 }
 
+/// Ask the primary overlay to become the foreground window after locking.
+///
+/// `show_overlays` relies on the primary being activated when it is created,
+/// and then hides the main window. Nothing re-focuses the primary afterwards,
+/// and the issue #2 reclaim only reacts to a focus *loss*, which never fires if
+/// the primary never became foreground. Calling this once locking is complete
+/// covers that gap. Best effort: a missing primary is ignored.
+///
+/// Does not affect unlocking: `clear_lock` destroys the overlays and
+/// `show_main` focuses the control panel afterwards.
+pub fn focus_primary_overlay<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(primary) = app.get_webview_window(PRIMARY_LABEL) {
+        let _ = primary.set_focus();
+    }
+}
+
 /// Restore the main window after overlays are closed.
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if let Some(main) = app.get_webview_window(MAIN_LABEL) {

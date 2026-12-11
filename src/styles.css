@@ -1531,3 +1531,44 @@ html[data-theme="light"] .shell--sink[data-lock-bg="frost"] .sys-status {
   background: rgba(28, 28, 30, 0.62);
   border-color: rgba(255, 255, 255, 0.18);
 }
+
+/* Invisible keyboard sink for the lock-screen PIN pad (see PinPad.ts).
+   Kept in the layout flow's coordinate space but not visible or clickable. */
+.pin-capture {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  caret-color: transparent;
+  background: transparent;
+  color: transparent;
+  outline: none;
+}
+
+/* 「保留呼吸动画」: the Apple-style polish turned the waiting card's breathing
+   off (animation: none). Restore waitPulse at the original 2.4s period. The
+   keyframes are re-tuned to the new card: the resting frame equals the
+   Apple-style look (soft lift shadow, 1px amber border at 0.38), and the peak
+   adds a soft amber halo instead of the old heavy 3px ring. */
+.stage-card--waiting {
+  animation: waitPulse 2.4s ease-in-out infinite;
+}
+@keyframes waitPulse {
+  0%, 100% {
+    box-shadow: var(--lift), 0 0 0 0 rgba(242, 178, 74, 0);
+    border-color: rgba(242, 178, 74, 0.38);
+  }
+  50% {
+    box-shadow:
+      var(--lift),
+      0 0 0 3px rgba(242, 178, 74, 0.22),
+      0 0 28px 4px rgba(242, 178, 74, 0.30);
+    border-color: rgba(242, 178, 74, 0.80);
+  }
+}

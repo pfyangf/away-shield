@@ -18,7 +18,7 @@ import {
   type UiSettings,
 } from "./focus.ts";
 import { mountFlipClock } from "./FlipClock.ts";
-import { destroyPinPad, renderPinPad } from "./PinPad.ts";
+import { destroyPinPad, focusPinPad, renderPinPad } from "./PinPad.ts";
 import {
   detectRole,
   mockSettings,
@@ -149,13 +149,19 @@ async function mountLockSurface(
 
   const stopClock = mountFlipClock(clockHost);
 
+  // The on-screen keypad starts collapsed on every lock and opens only when
+  // the keyboard icon is clicked. The expansion lives only for this lock
+  // session: the saved pin_pad_expanded setting is neither read nor written,
+  // so a pad left open last time does not reopen on the next lock.
+  let padExpanded = false;
+
   const refreshCard = async () => {
     try {
       const snap = await loadSnapshot(preview);
-      const expanded = !!settings.pin_pad_expanded && opts.pin;
       renderStageCard(cardHost, snap, settings, {
         sink: !opts.pin,
-        compact: expanded,
+        // Compact card while the on-screen pad is open in this lock session.
+        compact: padExpanded,
       });
     } catch {
       renderStageCard(
@@ -186,34 +192,20 @@ async function mountLockSurface(
     void refreshStatus();
   }, STATUS_POLL_MS);
 
-  const persistExpanded = async (expanded: boolean) => {
-    settings = normalizeSettings({ ...settings, pin_pad_expanded: expanded });
+  const onPadExpandedChange = (expanded: boolean) => {
+    padExpanded = expanded;
     stack.classList.toggle("lock-stack--expanded", expanded);
     void refreshCard();
-    try {
-      const base = await invoke<UiSettings>("settings");
-      const next = normalizeSettings({ ...base, pin_pad_expanded: expanded });
-      await invoke("update_settings", { next });
-      settings = next;
-    } catch {
-      // graceful: keep local preference only
-    }
   };
 
   if (opts.pin && pinHost) {
     const demoError = preview.demo === "error";
-    const expanded =
-      preview.expanded ??
-      settings.pin_pad_expanded ??
-      preview.demo === "expanded";
-    stack.classList.toggle("lock-stack--expanded", !!expanded);
+    stack.classList.toggle("lock-stack--expanded", padExpanded);
     destroyPinPad(pinHost);
     renderPinPad(pinHost, {
-      expanded: !!expanded,
+      expanded: padExpanded,
       demoError,
-      onExpandedChange: (next) => {
-        void persistExpanded(next);
-      },
+      onExpandedChange: onPadExpandedChange,
       onSubmit: async (pin) => {
         if (preview.demo === "error") return "mismatch";
         try {
@@ -252,6 +244,26 @@ async function mountLockSurface(
     });
   } catch {
     // ignore outside Tauri
+  }
+
+  if (opts.pin && pinHost) {
+    // Ask the overlay window for focus and put keyboard focus on the PIN pad,
+    // so physical-keyboard / numeric-keypad digits reach the page right away.
+    // (If the OS refuses to activate the window, a click on the lock screen
+    // activates it and refocuses the pad.)
+    const claimFocus = () => {
+      try {
+        void getCurrentWindow()
+          .setFocus()
+          .catch(() => {});
+      } catch {
+        // Non-Tauri (browser preview)
+      }
+      focusPinPad(pinHost);
+    };
+    claimFocus();
+    window.setTimeout(claimFocus, 300);
+    window.addEventListener("focus", () => focusPinPad(pinHost));
   }
 
   // Keep disposer referenced so GC does not drop timers unexpectedly in long sessions.
@@ -358,17 +370,31 @@ async function mountMain(
     pinConfigured = false;
   }
 
+  // No app PIN yet: locking stays refused, but instead of a toast we take the
+  // user straight to the PIN pane where the PIN can be set.
+  const goToPinSetup = () => {
+    setToast("");
+    showPane("pin");
+  };
+  // Backend message when arm_lock refuses because no PIN is set
+  // (button path: thrown by `lock`; tray / hotkey path: "lock-failed" event).
+  const isNoPinLockError = (err: unknown) =>
+    String(err).includes("Set an app PIN in the control panel before locking");
+
   lockBtn.addEventListener("click", async () => {
     if (!pinConfigured) {
-      setToast("请先设置应用 PIN 再锁定");
-      showPane("pin");
+      goToPinSetup();
       return;
     }
     lockBtn.disabled = true;
     try {
       await invoke("lock");
     } catch (err) {
-      setToast(`锁定失败：${String(err)}`);
+      if (isNoPinLockError(err)) {
+        goToPinSetup();
+      } else {
+        setToast(`锁定失败：${String(err)}`);
+      }
       lockBtn.disabled = false;
     }
   });
@@ -385,7 +411,11 @@ async function mountMain(
       lockBtn.disabled = ev.payload;
     });
     await listen<string>("lock-failed", (ev) => {
-      setToast(`锁定失败：${ev.payload}`);
+      if (isNoPinLockError(ev.payload)) {
+        goToPinSetup();
+      } else {
+        setToast(`锁定失败：${ev.payload}`);
+      }
       lockBtn.disabled = false;
     });
   } catch {

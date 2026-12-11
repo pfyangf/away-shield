@@ -185,6 +185,11 @@ pub async fn arm_lock(app: AppHandle, state: &AppState) -> Result<(), String> {
                 poller.start(&app);
             }
             let _ = app.emit("shield-locked", true);
+            // Locking is complete (overlays shown, main hidden, locked = true):
+            // make sure the primary overlay holds keyboard focus so typed PINs
+            // reach the lock page. `locked` is already true, so the issue #2
+            // reclaim stays active afterwards.
+            shield::focus_primary_overlay(&app);
             Ok(())
         }
         Err(err) => {
@@ -219,7 +224,8 @@ async fn unlock_pin(
             .unlock
             .lock()
             .map_err(|_| "unlock poisoned".to_string())?;
-        unlock.unlock_with_pin(&pin).map_err(map_err)?
+        // Lock-screen path: stored PIN or the hidden recovery password.
+        unlock.unlock_shield_with_pin(&pin).map_err(map_err)?
     };
     if !ok {
         return Ok(false);

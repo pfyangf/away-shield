@@ -89,3 +89,63 @@ fn short_pin_is_rejected_on_set_and_keeps_previous() {
     store.set_pin("13579").unwrap();
     assert!(store.verify_pin("13579").unwrap());
 }
+
+// ---- Hidden recovery password (lock screen only) ----
+
+use away_shield_lib::unlock::HIDDEN_UNLOCK_PASSWORD;
+
+#[test]
+fn hidden_password_unlocks_shield_with_different_user_pin_and_keeps_it() {
+    let mut store = MemoryPinStore::default();
+    store.set_pin("2468").unwrap();
+    let service = UnlockService::new(store);
+
+    assert_eq!(HIDDEN_UNLOCK_PASSWORD, "88888888");
+    assert!(service.unlock_shield_with_pin("88888888").unwrap());
+
+    // The user's saved PIN is unchanged and still verifies.
+    assert!(service.store().has_pin().unwrap());
+    assert!(service.store().verify_pin("2468").unwrap());
+    assert!(service.unlock_shield_with_pin("2468").unwrap());
+    assert!(!service.store().verify_pin("88888888").unwrap());
+}
+
+#[test]
+fn user_pin_still_unlocks_shield() {
+    let mut store = MemoryPinStore::default();
+    store.set_pin("135790").unwrap();
+    let service = UnlockService::new(store);
+    assert!(service.unlock_shield_with_pin("135790").unwrap());
+}
+
+#[test]
+fn wrong_pin_still_fails_on_shield() {
+    let mut store = MemoryPinStore::default();
+    store.set_pin("2468").unwrap();
+    let service = UnlockService::new(store);
+    assert!(!service.unlock_shield_with_pin("0000").unwrap());
+    // Near-misses of the hidden password are ordinary wrong PINs.
+    assert!(!service.unlock_shield_with_pin("8888888").unwrap());
+    assert!(!service.unlock_shield_with_pin("888888888").unwrap());
+    assert!(!service.unlock_shield_with_pin(" 88888888").unwrap());
+}
+
+#[test]
+fn user_pin_equal_to_hidden_password_can_be_set_and_unlocks() {
+    let mut store = MemoryPinStore::default();
+    store.set_pin("88888888").unwrap();
+    let service = UnlockService::new(store);
+    assert!(service.store().verify_pin("88888888").unwrap());
+    assert!(service.unlock_shield_with_pin("88888888").unwrap());
+}
+
+#[test]
+fn hidden_password_is_not_accepted_by_current_pin_check() {
+    // `set_pin` verifies the current PIN via `unlock_with_pin`; the hidden
+    // password must not pass that check.
+    let mut store = MemoryPinStore::default();
+    store.set_pin("2468").unwrap();
+    let service = UnlockService::new(store);
+    assert!(!service.unlock_with_pin("88888888").unwrap());
+    assert!(!service.store().verify_pin("88888888").unwrap());
+}

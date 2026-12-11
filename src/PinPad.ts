@@ -9,7 +9,10 @@ import {
 export interface PinPadOptions {
   /** Unlock-only. Overlay never sets a PIN (see App + set_pin command policy). */
   onSubmit: (pin: string) => Promise<"ok" | "mismatch" | "error">;
-  /** Soft pad starts expanded when true. Default false. */
+  /**
+   * Soft pad starts expanded when true. Default false. The lock screen always
+   * passes false: every lock starts with the pad collapsed (see App.ts).
+   */
   expanded?: boolean;
   /** Persist expand preference (best-effort). */
   onExpandedChange?: (expanded: boolean) => void;
@@ -23,7 +26,54 @@ const CIRC = 2 * Math.PI * 12.5; // r=12.5
 type HostExt = HTMLElement & {
   __pinKeyHandler?: (ev: KeyboardEvent) => void;
   __pinCleanup?: () => void;
+  /** Give the PIN pad keyboard focus (called by the lock surface). */
+  __pinFocus?: () => void;
 };
+
+const FULLWIDTH_ZERO = 0xff10;
+
+/**
+ * Map a keydown to a PIN action. Uses ev.key first, then ev.code, so the
+ * numeric keypad and IME-processed keys ("Process" / keyCode 229) still work:
+ * - main row "0"–"9" (ev.key), or ev.code Digit0–Digit9 when ev.key is not a
+ *   character (Process / Unidentified / Dead) and Shift is not held
+ * - numeric keypad: ev.code Numpad0–Numpad9 (NumLock on or off)
+ * - Backspace, Enter (main) and NumpadEnter
+ * Full-width digits (０–９, some IMEs) are accepted too.
+ */
+export function pinActionFromKey(
+  ev: Pick<KeyboardEvent, "key" | "code" | "shiftKey">,
+): { type: "digit"; digit: string } | { type: "backspace" } | { type: "enter" } | null {
+  const key = ev.key ?? "";
+  const code = ev.code ?? "";
+  if (key.length === 1 && key >= "0" && key <= "9") {
+    return { type: "digit", digit: key };
+  }
+  if (key.length === 1) {
+    const fw = key.charCodeAt(0) - FULLWIDTH_ZERO;
+    if (fw >= 0 && fw <= 9) return { type: "digit", digit: String(fw) };
+  }
+  const numpad = /^Numpad([0-9])$/.exec(code);
+  if (numpad) return { type: "digit", digit: numpad[1] };
+  const row = /^Digit([0-9])$/.exec(code);
+  if (
+    row &&
+    !ev.shiftKey &&
+    (key === "Process" || key === "Unidentified" || key === "Dead" || key === "")
+  ) {
+    return { type: "digit", digit: row[1] };
+  }
+  if (key === "Backspace" || code === "Backspace") return { type: "backspace" };
+  if (key === "Enter" || code === "Enter" || code === "NumpadEnter") {
+    return { type: "enter" };
+  }
+  return null;
+}
+
+/** Focus the PIN pad inside a lock-surface host, if one is mounted. */
+export function focusPinPad(host: HTMLElement | null | undefined): void {
+  (host as HostExt | null | undefined)?.__pinFocus?.();
+}
 
 /** Numeric PIN pad: collapsed by default, icon-first, with error cooldown. */
 export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
@@ -268,32 +318,104 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
     keys.appendChild(btn);
   }
 
+  // Keyboard sink: an invisible, readonly text field that holds focus while the
+  // lock screen is up. Key events then target a real editable element instead of
+  // <body> or a <button>, which is more reliable inside WebView2 and gives an
+  // IME a composition target. readonly keeps OS touch keyboards away; the
+  // keydown handler below does the actual input.
+  const capture = document.createElement("input");
+  capture.type = "text";
+  capture.className = "pin-capture";
+  capture.readOnly = true;
+  capture.tabIndex = -1;
+  capture.autocomplete = "off";
+  capture.setAttribute("aria-hidden", "true");
+  capture.setAttribute("inputmode", "none");
+
+  const focusCapture = () => {
+    try {
+      window.focus();
+    } catch {
+      // ignore
+    }
+    try {
+      capture.focus({ preventScroll: true });
+    } catch {
+      capture.focus();
+    }
+  };
+
   host.appendChild(head);
   host.appendChild(cooldown);
   host.appendChild(cooldownBar);
   host.appendChild(actions);
   host.appendChild(keys);
+  host.appendChild(capture);
 
   refreshDots();
   setExpanded(expanded, false);
 
+  let lastEnterAt = 0;
   const onKey = (ev: KeyboardEvent) => {
-    if (ev.key >= "0" && ev.key <= "9") {
-      push(ev.key);
-      ev.preventDefault();
-    } else if (ev.key === "Backspace") {
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    // Keys aimed at an editable field that is not our sink keep their default.
+    const target = ev.target as HTMLElement | null;
+    if (
+      target &&
+      target !== capture &&
+      (target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const action = pinActionFromKey(ev);
+    if (!action) return;
+    ev.preventDefault();
+    if (action.type === "digit") {
+      push(action.digit);
+    } else if (action.type === "backspace") {
       backspace();
-      ev.preventDefault();
-    } else if (ev.key === "Enter") {
+    } else {
+      // Enter pressed while an on-screen key has focus also "clicks" that
+      // button; ignore the duplicate keydown some engines then deliver.
+      const now = Date.now();
+      if (ev.repeat && now - lastEnterAt < 250) return;
+      lastEnterAt = now;
       void submit();
-      ev.preventDefault();
     }
   };
-  window.addEventListener("keydown", onKey);
+  // Capture phase: nothing between the target and window can swallow the key.
+  window.addEventListener("keydown", onKey, true);
   h.__pinKeyHandler = onKey;
+
+  // Focus the sink once the pad is mounted, again on the next frames (the
+  // window may still be activating), and whenever the user clicks anywhere on
+  // the lock screen, so physical-keyboard typing works with the pad collapsed.
+  focusCapture();
+  const raf = window.requestAnimationFrame(() => focusCapture());
+  // Retry shortly after mount: the overlay window may still be activating.
+  const focusTimers = [60, 250, 800].map((ms) =>
+    window.setTimeout(() => focusCapture(), ms),
+  );
+  const onPointerUp = () => {
+    // Runs after the click landed on the button; take focus back from it.
+    window.setTimeout(() => focusCapture(), 0);
+  };
+  const onWindowFocus = () => focusCapture();
+  window.addEventListener("pointerup", onPointerUp, true);
+  window.addEventListener("focus", onWindowFocus);
+  document.addEventListener("visibilitychange", onWindowFocus);
+  h.__pinFocus = focusCapture;
+
   h.__pinCleanup = () => {
     if (cooldownTimer != null) window.clearTimeout(cooldownTimer);
     if (cooldownRaf != null) window.clearInterval(cooldownRaf);
+    window.cancelAnimationFrame(raf);
+    for (const t of focusTimers) window.clearTimeout(t);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("focus", onWindowFocus);
+    document.removeEventListener("visibilitychange", onWindowFocus);
   };
 
   if (options.demoError) {
@@ -308,9 +430,10 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
 export function destroyPinPad(host: HTMLElement): void {
   const h = host as HostExt;
   if (h.__pinKeyHandler) {
-    window.removeEventListener("keydown", h.__pinKeyHandler);
+    window.removeEventListener("keydown", h.__pinKeyHandler, true);
     delete h.__pinKeyHandler;
   }
+  delete h.__pinFocus;
   h.__pinCleanup?.();
   delete h.__pinCleanup;
   host.innerHTML = "";
