@@ -198,6 +198,8 @@ pub fn apply_settings_update(
     state: &AppState,
     next: Settings,
 ) -> Result<(), String> {
+    let next = next.sanitized();
+
     let prev_hotkey = state
         .settings
         .lock()

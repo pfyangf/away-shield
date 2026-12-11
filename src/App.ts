@@ -2,8 +2,8 @@
  * Away Shield webview shell.
  *
  * - `main`: unlocked control panel (Lock, settings, set PIN)
- * - `shield-primary`: stage card + PIN pad while locked
- * - `shield-sink-*`: blank frost input sink
+ * - `shield-primary`: flip clock + stage card + PIN pad while locked
+ * - `shield-sink-*`: same chrome without PIN
  *
  * PIN policy: lock requires a PIN already set from the control panel.
  * The overlay only unlocks via unlock_pin — it never calls set_pin.
@@ -13,20 +13,40 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
+  normalizeSettings,
   type StatusSnapshot,
   type UiSettings,
 } from "./focus.ts";
+import { mountFlipClock } from "./FlipClock.ts";
 import { destroyPinPad, renderPinPad } from "./PinPad.ts";
+import {
+  detectRole,
+  mockSettings,
+  mockSnapshot,
+  mockSystemStatus,
+  parsePreviewQuery,
+  type PreviewQuery,
+} from "./preview.ts";
 import { renderStageCard } from "./StageCard.ts";
+import {
+  renderSystemStatus,
+  type SystemStatus,
+} from "./systemStatus.ts";
+import { applyLockBackground, resolveWallpaperUrl } from "./Wallpaper.ts";
 
 const POLL_MS = 1000;
+const STATUS_POLL_MS = 20_000;
 
-type Role = "main" | "primary" | "sink";
-
-function detectRole(label: string): Role {
-  if (label === "shield-primary") return "primary";
-  if (label.startsWith("shield-sink-")) return "sink";
-  return "main";
+/** Paint the filled portion of a range input (see .slider-row styles). */
+function syncRangeFill(input: HTMLInputElement): void {
+  const min = Number(input.min || 0);
+  const max = Number(input.max || 100);
+  const value = Number(input.value);
+  const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  input.style.setProperty(
+    "--range-fill-pct",
+    `${Math.max(0, Math.min(100, pct)).toFixed(2)}%`,
+  );
 }
 
 function applyChrome(settings: UiSettings): void {
@@ -35,135 +55,301 @@ function applyChrome(settings: UiSettings): void {
   root.dataset.chrome = settings.chrome;
 }
 
-async function loadSettings(): Promise<UiSettings> {
-  return invoke<UiSettings>("settings");
+async function loadSettings(preview: PreviewQuery): Promise<UiSettings> {
+  try {
+    const raw = await invoke<UiSettings>("settings");
+    const merged = normalizeSettings(raw);
+    if (preview.theme) merged.theme = preview.theme;
+    if (preview.expanded != null) merged.pin_pad_expanded = preview.expanded;
+    return merged;
+  } catch {
+    return mockSettings(preview);
+  }
 }
 
-async function loadSnapshot(): Promise<StatusSnapshot> {
-  return invoke<StatusSnapshot>("status_snapshot");
+async function loadSnapshot(preview: PreviewQuery): Promise<StatusSnapshot> {
+  try {
+    return await invoke<StatusSnapshot>("status_snapshot");
+  } catch {
+    return mockSnapshot(preview);
+  }
+}
+
+async function loadSystemStatus(preview: PreviewQuery): Promise<SystemStatus> {
+  try {
+    return await invoke<SystemStatus>("get_system_status");
+  } catch {
+    return mockSystemStatus(preview);
+  }
 }
 
 export async function mountApp(root: HTMLElement): Promise<void> {
   root.innerHTML = "";
+  const preview = parsePreviewQuery();
   let label = "main";
   try {
     label = getCurrentWindow().label;
   } catch {
-    // Non-Tauri (unit / browser preview): treat as main.
+    // Non-Tauri (unit / browser preview)
   }
-  const role = detectRole(label);
+  const role = detectRole(label, preview);
   root.className = `shell shell--${role}`;
 
-  let settings: UiSettings;
-  try {
-    settings = await loadSettings();
-  } catch {
-    settings = {
-      keep_awake: true,
-      display_on: false,
-      theme: "dark",
-      chrome: "frost",
-      hide_titles: false,
-      hotkey: "Super+Shift+L",
-    };
-  }
+  let settings = await loadSettings(preview);
   applyChrome(settings);
 
   if (role === "sink") {
-    const frost = document.createElement("div");
-    frost.className = "frost-sink";
-    frost.setAttribute("aria-hidden", "true");
-    root.appendChild(frost);
+    await mountLockSurface(root, settings, preview, { pin: false });
     return;
   }
 
   if (role === "primary") {
-    await mountPrimary(root, settings);
+    await mountLockSurface(root, settings, preview, { pin: true });
     return;
   }
 
-  await mountMain(root, settings);
+  await mountMain(root, settings, preview);
 }
 
-async function mountPrimary(
+async function mountLockSurface(
   root: HTMLElement,
   settings: UiSettings,
+  preview: PreviewQuery,
+  opts: { pin: boolean },
 ): Promise<void> {
+  await applyLockBackground(root, settings);
+
   const layout = document.createElement("div");
   layout.className = "lock-layout";
 
+  const sysHost = document.createElement("div");
+  sysHost.className = "sys-status";
+  sysHost.hidden = true;
+
+  const stack = document.createElement("div");
+  stack.className = "lock-stack";
+
+  const clockHost = document.createElement("div");
   const cardHost = document.createElement("div");
   cardHost.className = "lock-layout__card";
 
-  const pinHost = document.createElement("div");
-  pinHost.className = "lock-layout__pin";
+  stack.appendChild(clockHost);
+  stack.appendChild(cardHost);
 
-  layout.appendChild(cardHost);
-  layout.appendChild(pinHost);
+  let pinHost: HTMLElement | null = null;
+  if (opts.pin) {
+    pinHost = document.createElement("div");
+    pinHost.className = "lock-layout__pin";
+    stack.appendChild(pinHost);
+  }
+
+  layout.appendChild(sysHost);
+  layout.appendChild(stack);
   root.appendChild(layout);
+
+  const stopClock = mountFlipClock(clockHost);
 
   const refreshCard = async () => {
     try {
-      const snap = await loadSnapshot();
-      renderStageCard(cardHost, snap, settings);
+      const snap = await loadSnapshot(preview);
+      const expanded = !!settings.pin_pad_expanded && opts.pin;
+      renderStageCard(cardHost, snap, settings, {
+        sink: !opts.pin,
+        compact: expanded,
+      });
     } catch {
       renderStageCard(
         cardHost,
         { source: "none", sessions: [], degraded: true },
         settings,
+        { sink: !opts.pin },
       );
     }
   };
 
+  const refreshStatus = async () => {
+    try {
+      const st = await loadSystemStatus(preview);
+      renderSystemStatus(sysHost, st);
+    } catch {
+      renderSystemStatus(sysHost, mockSystemStatus(preview));
+    }
+  };
+
   await refreshCard();
-  const timer = window.setInterval(() => {
+  await refreshStatus();
+
+  const cardTimer = window.setInterval(() => {
     void refreshCard();
   }, POLL_MS);
+  const statusTimer = window.setInterval(() => {
+    void refreshStatus();
+  }, STATUS_POLL_MS);
 
-  // Overlay unlock only — never set_pin here (backend also rejects while locked).
-  destroyPinPad(pinHost);
-  renderPinPad(pinHost, {
-    onSubmit: async (pin) => {
-      try {
-        const ok = await invoke<boolean>("unlock_pin", { pin });
-        if (ok) {
-          window.clearInterval(timer);
-          return "ok";
+  const persistExpanded = async (expanded: boolean) => {
+    settings = normalizeSettings({ ...settings, pin_pad_expanded: expanded });
+    stack.classList.toggle("lock-stack--expanded", expanded);
+    void refreshCard();
+    try {
+      const base = await invoke<UiSettings>("settings");
+      const next = normalizeSettings({ ...base, pin_pad_expanded: expanded });
+      await invoke("update_settings", { next });
+      settings = next;
+    } catch {
+      // graceful: keep local preference only
+    }
+  };
+
+  if (opts.pin && pinHost) {
+    const demoError = preview.demo === "error";
+    const expanded =
+      preview.expanded ??
+      settings.pin_pad_expanded ??
+      preview.demo === "expanded";
+    stack.classList.toggle("lock-stack--expanded", !!expanded);
+    destroyPinPad(pinHost);
+    renderPinPad(pinHost, {
+      expanded: !!expanded,
+      demoError,
+      onExpandedChange: (next) => {
+        void persistExpanded(next);
+      },
+      onSubmit: async (pin) => {
+        if (preview.demo === "error") return "mismatch";
+        try {
+          const ok = await invoke<boolean>("unlock_pin", { pin });
+          if (ok) {
+            window.clearInterval(cardTimer);
+            window.clearInterval(statusTimer);
+            stopClock();
+            return "ok";
+          }
+          return "mismatch";
+        } catch {
+          // Browser preview: treat "0000" as success for local smoke.
+          if (pin === "0000") return "ok";
+          return "mismatch";
         }
-        return "mismatch";
-      } catch {
-        return "error";
-      }
-    },
-  });
+      },
+    });
+  }
 
   try {
     await listen<UiSettings>("settings-changed", (ev) => {
-      settings = ev.payload;
+      settings = normalizeSettings(ev.payload);
+      if (preview.theme) settings.theme = preview.theme;
       applyChrome(settings);
+      void applyLockBackground(root, settings);
       void refreshCard();
     });
   } catch {
     // ignore outside Tauri
   }
+
+  try {
+    await listen<SystemStatus>("system-status-changed", (ev) => {
+      renderSystemStatus(sysHost, ev.payload);
+    });
+  } catch {
+    // ignore outside Tauri
+  }
+
+  // Keep disposer referenced so GC does not drop timers unexpectedly in long sessions.
+  (root as HTMLElement & { __lockCleanup?: () => void }).__lockCleanup = () => {
+    window.clearInterval(cardTimer);
+    window.clearInterval(statusTimer);
+    stopClock();
+    if (pinHost) destroyPinPad(pinHost);
+  };
 }
 
 async function mountMain(
   root: HTMLElement,
   settings: UiSettings,
+  preview: PreviewQuery,
 ): Promise<void> {
-  const panel = document.createElement("div");
-  panel.className = "control-panel";
+  const frame = document.createElement("div");
+  frame.className = "settings-frame";
 
-  const title = document.createElement("h1");
-  title.textContent = "Away Shield";
-  panel.appendChild(title);
+  const top = document.createElement("div");
+  top.className = "settings-top";
+  top.innerHTML = `
+    <div class="settings-brand">
+      <h1>Away Shield</h1>
+      <span>控制面板</span>
+    </div>
+  `;
+  const lockBtn = document.createElement("button");
+  lockBtn.type = "button";
+  lockBtn.className = "btn-lock";
+  lockBtn.textContent = "锁定";
+  top.appendChild(lockBtn);
+  frame.appendChild(top);
 
-  const subtitle = document.createElement("p");
-  subtitle.className = "control-panel__sub";
-  subtitle.textContent =
-    "Lock the desk, keep agents awake, glance at session status.";
-  panel.appendChild(subtitle);
+  const body = document.createElement("div");
+  body.className = "settings-body";
+
+  const nav = document.createElement("nav");
+  nav.className = "settings-nav";
+  const panes: { id: string; label: string }[] = [
+    { id: "power", label: "锁定与电源" },
+    { id: "look", label: "外观" },
+    { id: "pin", label: "PIN" },
+    { id: "bg", label: "背景" },
+  ];
+  const initialPane =
+    preview.pane && panes.some((p) => p.id === preview.pane)
+      ? preview.pane
+      : "power";
+
+  const content = document.createElement("div");
+  content.className = "settings-content";
+
+  const paneHosts = new Map<string, HTMLElement>();
+  let activePane = initialPane;
+
+  const showPane = (id: string) => {
+    activePane = id;
+    for (const btn of Array.from(nav.querySelectorAll(".nav-item"))) {
+      btn.classList.toggle(
+        "active",
+        (btn as HTMLElement).dataset.pane === id,
+      );
+    }
+    for (const [pid, el] of paneHosts) {
+      el.classList.toggle("active", pid === id);
+    }
+  };
+
+  for (const p of panes) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "nav-item" + (p.id === initialPane ? " active" : "");
+    btn.dataset.pane = p.id;
+    btn.textContent = p.label;
+    btn.addEventListener("click", () => showPane(p.id));
+    nav.appendChild(btn);
+
+    const pane = document.createElement("div");
+    pane.className = "settings-pane" + (p.id === initialPane ? " active" : "");
+    pane.dataset.pane = p.id;
+    paneHosts.set(p.id, pane);
+    content.appendChild(pane);
+  }
+
+  body.appendChild(nav);
+  body.appendChild(content);
+  frame.appendChild(body);
+  root.appendChild(frame);
+
+  const statusLine = document.createElement("div");
+  statusLine.className = "settings-toast";
+  statusLine.hidden = true;
+  frame.appendChild(statusLine);
+  const setToast = (msg: string) => {
+    statusLine.hidden = !msg;
+    statusLine.textContent = msg;
+  };
 
   let pinConfigured = false;
   try {
@@ -172,28 +358,21 @@ async function mountMain(
     pinConfigured = false;
   }
 
-  const lockBtn = document.createElement("button");
-  lockBtn.type = "button";
-  lockBtn.className = "control-panel__lock";
-  lockBtn.textContent = "Lock";
   lockBtn.addEventListener("click", async () => {
     if (!pinConfigured) {
-      subtitle.textContent = "Set an app PIN before locking";
+      setToast("请先设置应用 PIN 再锁定");
+      showPane("pin");
       return;
     }
     lockBtn.disabled = true;
     try {
       await invoke("lock");
     } catch (err) {
-      subtitle.textContent = `Lock failed: ${String(err)}`;
+      setToast(`锁定失败：${String(err)}`);
       lockBtn.disabled = false;
     }
   });
-  panel.appendChild(lockBtn);
 
-  // `main` is only hidden while locked, so the Lock button would otherwise
-  // stay disabled after unlock. Re-enable it when the shield reports unlocked,
-  // and re-sync on focus in case the event was missed.
   const syncLockButton = async () => {
     try {
       lockBtn.disabled = await invoke<boolean>("is_locked");
@@ -206,203 +385,416 @@ async function mountMain(
       lockBtn.disabled = ev.payload;
     });
     await listen<string>("lock-failed", (ev) => {
-      subtitle.textContent = `Lock failed: ${ev.payload}`;
+      setToast(`锁定失败：${ev.payload}`);
       lockBtn.disabled = false;
     });
   } catch {
-    // ignore outside Tauri
+    // ignore
   }
   window.addEventListener("focus", () => {
     void syncLockButton();
   });
 
-  const toggles = document.createElement("div");
-  toggles.className = "control-panel__toggles";
+  // ---- shared settings push ----
+  const boolRefs = new Map<string, HTMLInputElement>();
+  let themeSeg: HTMLElement | null = null;
+  let chromeSeg: HTMLElement | null = null;
+  let blurInput: HTMLInputElement | null = null;
+  let dimInput: HTMLInputElement | null = null;
+  let blurVal: HTMLElement | null = null;
+  let dimVal: HTMLElement | null = null;
+  let bgPreview: HTMLElement | null = null;
 
-  // Refs so tray / hotkey changes (`settings-changed`) can refresh the panel.
-  const boolInputs = new Map<
-    "keep_awake" | "display_on" | "hide_titles",
-    HTMLInputElement
-  >();
-
-  const addBoolToggle = (
-    key: "keep_awake" | "display_on" | "hide_titles",
-    label: string,
-  ) => {
-    const row = document.createElement("label");
-    row.className = "control-panel__row";
-    const span = document.createElement("span");
-    span.textContent = label;
-    row.appendChild(span);
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = settings[key];
-    boolInputs.set(key, input);
-    input.addEventListener("change", async () => {
-      const checked = input.checked;
-      await pushSettings((next) => {
-        next[key] = checked;
+  const refreshBgPreview = () => {
+    if (!bgPreview) return;
+    const blur = settings.wallpaper_blur ?? 16;
+    const dim = settings.wallpaper_dim ?? 48;
+    const has = !!settings.wallpaper_path;
+    if (!has) {
+      bgPreview.className = "bg-preview empty";
+      bgPreview.innerHTML = `<span>未选择 · 使用磨砂默认</span>`;
+      return;
+    }
+    bgPreview.className = "bg-preview";
+    const sample = settings.wallpaper_path === "demo:sample";
+    bgPreview.innerHTML = `
+      <div class="thumb${sample ? " thumb--sample" : ""}" style="filter:blur(${Math.max(2, blur / 2)}px);${sample ? "" : ""}"></div>
+      <div class="veil" style="background:rgba(0,0,0,${dim / 100})"></div>
+      <div class="caption">预览 · 模糊 ${blur} · 暗度 ${dim}%</div>
+    `;
+    if (!sample && settings.wallpaper_path) {
+      void resolveWallpaperUrl(settings.wallpaper_path).then((url) => {
+        const thumb = bgPreview?.querySelector<HTMLElement>(".thumb");
+        if (thumb && url && url !== "demo:sample") {
+          thumb.style.backgroundImage = `url('${url.replace(/'/g, "\\'")}')`;
+          thumb.style.backgroundSize = "cover";
+          thumb.style.backgroundPosition = "center";
+        }
       });
-    });
-    row.appendChild(input);
-    toggles.appendChild(row);
+    }
   };
-
-  addBoolToggle("keep_awake", "Keep awake");
-  addBoolToggle("display_on", "Display always on");
-  addBoolToggle("hide_titles", "Hide task titles");
-
-  // Theme select
-  const themeRow = document.createElement("label");
-  themeRow.className = "control-panel__row";
-  themeRow.appendChild(document.createTextNode("Theme"));
-  const themeSelect = document.createElement("select");
-  for (const t of ["dark", "light"] as const) {
-    const opt = document.createElement("option");
-    opt.value = t;
-    opt.textContent = t === "dark" ? "Dark" : "Light";
-    if (settings.theme === t) opt.selected = true;
-    themeSelect.appendChild(opt);
-  }
-  themeSelect.addEventListener("change", async () => {
-    const theme = themeSelect.value as UiSettings["theme"];
-    await pushSettings((next) => {
-      next.theme = theme;
-    });
-  });
-  themeRow.appendChild(themeSelect);
-  toggles.appendChild(themeRow);
-
-  // Chrome select
-  const chromeRow = document.createElement("label");
-  chromeRow.className = "control-panel__row";
-  chromeRow.appendChild(document.createTextNode("Chrome"));
-  const chromeSelect = document.createElement("select");
-  for (const c of ["frost", "wallpaper", "transparent"] as const) {
-    const opt = document.createElement("option");
-    opt.value = c;
-    opt.textContent = c;
-    if (settings.chrome === c) opt.selected = true;
-    chromeSelect.appendChild(opt);
-  }
-  chromeSelect.addEventListener("change", async () => {
-    const chrome = chromeSelect.value as UiSettings["chrome"];
-    await pushSettings((next) => {
-      next.chrome = chrome;
-    });
-  });
-  chromeRow.appendChild(chromeSelect);
-  toggles.appendChild(chromeRow);
-
-  panel.appendChild(toggles);
 
   const refreshControls = () => {
-    for (const [key, input] of boolInputs) {
-      input.checked = settings[key];
-    }
-    themeSelect.value = settings.theme;
-    chromeSelect.value = settings.chrome;
     applyChrome(settings);
+    for (const [key, input] of boolRefs) {
+      if (key === "keep_awake") input.checked = settings.keep_awake;
+      else if (key === "display_on") input.checked = settings.display_on;
+      else if (key === "hide_titles") input.checked = settings.hide_titles;
+    }
+    if (themeSeg) {
+      for (const btn of Array.from(themeSeg.querySelectorAll("button"))) {
+        btn.classList.toggle("active", btn.getAttribute("data-v") === settings.theme);
+      }
+    }
+    if (chromeSeg) {
+      for (const btn of Array.from(chromeSeg.querySelectorAll("button"))) {
+        btn.classList.toggle("active", btn.getAttribute("data-v") === settings.chrome);
+      }
+    }
+    if (blurInput) {
+      blurInput.value = String(settings.wallpaper_blur ?? 16);
+      syncRangeFill(blurInput);
+      if (blurVal) blurVal.textContent = String(settings.wallpaper_blur ?? 16);
+    }
+    if (dimInput) {
+      dimInput.value = String(settings.wallpaper_dim ?? 48);
+      syncRangeFill(dimInput);
+      if (dimVal) dimVal.textContent = `${settings.wallpaper_dim ?? 48}%`;
+    }
+    refreshBgPreview();
   };
 
-  // Send only the edited field on top of the latest backend settings, so a
-  // tray toggle made since this panel last synced is not overwritten.
   const pushSettings = async (edit: (next: UiSettings) => void) => {
     let base = settings;
     try {
-      base = await loadSettings();
+      base = normalizeSettings(await invoke<UiSettings>("settings"));
     } catch {
-      // Non-Tauri / IPC failure: fall back to the local copy.
+      // local
     }
-    const next: UiSettings = { ...base };
+    const next = normalizeSettings({ ...base });
     edit(next);
     settings = next;
     refreshControls();
     try {
       await invoke("update_settings", { next });
     } catch (err) {
-      subtitle.textContent = `Settings failed: ${String(err)}`;
+      setToast(`设置保存失败：${String(err)}`);
     }
   };
 
-  // Tray menu toggles emit `settings-changed`; keep the panel in sync.
+  // ---- power pane ----
+  {
+    const pane = paneHosts.get("power")!;
+    pane.innerHTML = `
+      <h2 class="pane-title">锁定与电源</h2>
+      <p class="pane-desc">锁定前需已设置 PIN。托盘与热键会同步这些开关。</p>
+    `;
+    const addSwitch = (key: "keep_awake" | "display_on", label: string, help: string) => {
+      const field = document.createElement("div");
+      field.className = "field";
+      field.innerHTML = `<div class="field-text"><div class="field-label">${label}</div><div class="field-help">${help}</div></div>`;
+      const sw = document.createElement("label");
+      sw.className = "switch";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = settings[key];
+      boolRefs.set(key, input);
+      input.addEventListener("change", () => {
+        const checked = input.checked;
+        void pushSettings((n) => {
+          n[key] = checked;
+        });
+      });
+      sw.appendChild(input);
+      sw.appendChild(document.createElement("span"));
+      field.appendChild(sw);
+      pane.appendChild(field);
+    };
+    addSwitch("keep_awake", "保持唤醒", "锁定期间阻止系统休眠");
+    addSwitch("display_on", "显示器常亮", "额外保持屏幕不熄灭（更耗电）");
+
+    const hotkeyField = document.createElement("div");
+    hotkeyField.className = "field";
+    hotkeyField.innerHTML = `
+      <div class="field-text">
+        <div class="field-label">锁定热键</div>
+        <div class="field-help">全局快捷键（当前只读展示）</div>
+      </div>
+      <div class="hotkey-pill">Win + Shift + L</div>
+    `;
+    pane.appendChild(hotkeyField);
+    const callout = document.createElement("div");
+    callout.className = "callout";
+    callout.textContent = "Windows Hello 解锁已延后（issue #1）。v1 以应用 PIN 解锁。";
+    pane.appendChild(callout);
+  }
+
+  // ---- look pane ----
+  {
+    const pane = paneHosts.get("look")!;
+    pane.innerHTML = `
+      <h2 class="pane-title">外观</h2>
+      <p class="pane-desc">主题与磨砂风格；未自定义背景时使用这些默认。</p>
+    `;
+    const themeField = document.createElement("div");
+    themeField.className = "field";
+    themeField.innerHTML = `<div class="field-text"><div class="field-label">主题</div><div class="field-help">浅色 / 暗色</div></div>`;
+    themeSeg = document.createElement("div");
+    themeSeg.className = "seg";
+    for (const [v, label] of [["light", "浅色"], ["dark", "暗色"]] as const) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.v = v;
+      b.textContent = label;
+      if (settings.theme === v) b.classList.add("active");
+      b.addEventListener("click", () => {
+        void pushSettings((n) => {
+          n.theme = v;
+        });
+      });
+      themeSeg.appendChild(b);
+    }
+    themeField.appendChild(themeSeg);
+    pane.appendChild(themeField);
+
+    const chromeField = document.createElement("div");
+    chromeField.className = "field";
+    chromeField.innerHTML = `<div class="field-text"><div class="field-label">遮罩样式</div><div class="field-help">默认亚克力磨砂</div></div>`;
+    chromeSeg = document.createElement("div");
+    chromeSeg.className = "seg";
+    for (const [v, label] of [
+      ["frost", "磨砂"],
+      ["wallpaper", "壁纸感"],
+      ["transparent", "透明"],
+    ] as const) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.v = v;
+      b.textContent = label;
+      if (settings.chrome === v) b.classList.add("active");
+      b.addEventListener("click", () => {
+        void pushSettings((n) => {
+          n.chrome = v;
+        });
+      });
+      chromeSeg.appendChild(b);
+    }
+    chromeField.appendChild(chromeSeg);
+    pane.appendChild(chromeField);
+
+    const hideField = document.createElement("div");
+    hideField.className = "field";
+    hideField.innerHTML = `<div class="field-text"><div class="field-label">隐藏任务标题</div><div class="field-help">状态卡不显示具体任务名</div></div>`;
+    const sw = document.createElement("label");
+    sw.className = "switch";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = settings.hide_titles;
+    boolRefs.set("hide_titles", input);
+    input.addEventListener("change", () => {
+      const checked = input.checked;
+      void pushSettings((n) => {
+        n.hide_titles = checked;
+      });
+    });
+    sw.appendChild(input);
+    sw.appendChild(document.createElement("span"));
+    hideField.appendChild(sw);
+    pane.appendChild(hideField);
+  }
+
+  // ---- pin pane ----
+  {
+    const pane = paneHosts.get("pin")!;
+    pane.innerHTML = `
+      <h2 class="pane-title">PIN</h2>
+      <p class="pane-desc">应用 PIN，与 Windows 登录密码分离。至少 4 位数字。</p>
+    `;
+    const form = document.createElement("div");
+    form.className = "pin-form";
+    const currentPinInput = document.createElement("input");
+    currentPinInput.type = "password";
+    currentPinInput.inputMode = "numeric";
+    currentPinInput.placeholder = "当前 PIN（修改时填写）";
+    currentPinInput.hidden = !pinConfigured;
+    const pinInput = document.createElement("input");
+    pinInput.type = "password";
+    pinInput.inputMode = "numeric";
+    pinInput.placeholder = pinConfigured ? "新 PIN（至少 4 位）" : "PIN（至少 4 位）";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn-secondary";
+    saveBtn.textContent = pinConfigured ? "更改 PIN" : "保存 PIN";
+    saveBtn.addEventListener("click", async () => {
+      const pin = pinInput.value;
+      if (pin.length < 4) {
+        setToast("PIN 至少 4 位数字");
+        return;
+      }
+      try {
+        const payload: { pin: string; currentPin?: string } = { pin };
+        if (pinConfigured) payload.currentPin = currentPinInput.value;
+        await invoke("set_pin", payload);
+        pinConfigured = true;
+        currentPinInput.hidden = false;
+        currentPinInput.value = "";
+        pinInput.value = "";
+        pinInput.placeholder = "新 PIN（至少 4 位）";
+        saveBtn.textContent = "更改 PIN";
+        setToast("PIN 已保存，可以锁定了");
+      } catch (err) {
+        setToast(`PIN 保存失败：${String(err)}`);
+      }
+    });
+    form.appendChild(currentPinInput);
+    form.appendChild(pinInput);
+    form.appendChild(saveBtn);
+    pane.appendChild(form);
+    const callout = document.createElement("div");
+    callout.className = "callout";
+    callout.textContent =
+      "锁屏软键盘默认收起；展开状态可记住，但首次仍为收起。";
+    pane.appendChild(callout);
+  }
+
+  // ---- bg pane ----
+  {
+    const pane = paneHosts.get("bg")!;
+    pane.innerHTML = `
+      <h2 class="pane-title">背景</h2>
+      <p class="pane-desc">可选自定义锁屏背景图；副屏同步同一张。未选择时沿用磨砂默认。</p>
+    `;
+    bgPreview = document.createElement("div");
+    pane.appendChild(bgPreview);
+
+    const actions = document.createElement("div");
+    actions.className = "bg-actions";
+    const pickBtn = document.createElement("button");
+    pickBtn.type = "button";
+    pickBtn.className = "btn-secondary";
+    pickBtn.textContent = "选择图片…";
+    pickBtn.addEventListener("click", async () => {
+      try {
+        const next = await invoke<UiSettings>("pick_lock_wallpaper");
+        settings = normalizeSettings(next);
+        refreshControls();
+        setToast("背景已更新");
+      } catch (err) {
+        // Browser demo fallback
+        if (String(err).includes("Tauri") || String(err).includes("invoke")) {
+          settings = normalizeSettings({
+            ...settings,
+            wallpaper_path: "demo:sample",
+          });
+          refreshControls();
+          setToast("预览：已套用示例背景（后端未接通）");
+          return;
+        }
+        setToast(`选择背景失败：${String(err)}`);
+      }
+    });
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn-ghost";
+    clearBtn.textContent = "移除";
+    clearBtn.addEventListener("click", async () => {
+      try {
+        const next = await invoke<UiSettings>("clear_lock_wallpaper");
+        settings = normalizeSettings(next);
+        refreshControls();
+        setToast("已移除背景");
+      } catch {
+        settings = normalizeSettings({ ...settings, wallpaper_path: null });
+        refreshControls();
+        setToast("预览：已清除背景（后端未接通）");
+      }
+    });
+    actions.appendChild(pickBtn);
+    actions.appendChild(clearBtn);
+    pane.appendChild(actions);
+
+    const blurRow = document.createElement("div");
+    blurRow.className = "slider-row";
+    blurRow.innerHTML = `<span>模糊</span>`;
+    blurInput = document.createElement("input");
+    blurInput.type = "range";
+    blurInput.min = "0";
+    blurInput.max = "100";
+    blurInput.value = String(settings.wallpaper_blur ?? 16);
+    syncRangeFill(blurInput);
+    blurVal = document.createElement("span");
+    blurVal.className = "val";
+    blurVal.textContent = blurInput.value;
+    blurRow.appendChild(blurInput);
+    blurRow.appendChild(blurVal);
+    pane.appendChild(blurRow);
+
+    const dimRow = document.createElement("div");
+    dimRow.className = "slider-row";
+    dimRow.innerHTML = `<span>暗度</span>`;
+    dimInput = document.createElement("input");
+    dimInput.type = "range";
+    dimInput.min = "0";
+    dimInput.max = "100";
+    dimInput.value = String(settings.wallpaper_dim ?? 48);
+    syncRangeFill(dimInput);
+    dimVal = document.createElement("span");
+    dimVal.className = "val";
+    dimVal.textContent = `${dimInput.value}%`;
+    dimRow.appendChild(dimInput);
+    dimRow.appendChild(dimVal);
+    pane.appendChild(dimRow);
+
+    let sliderTimer: number | null = null;
+    const onSlider = () => {
+      const blur = Number(blurInput!.value);
+      const dim = Number(dimInput!.value);
+      syncRangeFill(blurInput!);
+      syncRangeFill(dimInput!);
+      settings = normalizeSettings({
+        ...settings,
+        wallpaper_blur: blur,
+        wallpaper_dim: dim,
+      });
+      if (blurVal) blurVal.textContent = String(blur);
+      if (dimVal) dimVal.textContent = `${dim}%`;
+      refreshBgPreview();
+      if (sliderTimer != null) window.clearTimeout(sliderTimer);
+      sliderTimer = window.setTimeout(() => {
+        void pushSettings((n) => {
+          n.wallpaper_blur = blur;
+          n.wallpaper_dim = dim;
+        });
+      }, 200);
+    };
+    blurInput.addEventListener("input", onSlider);
+    dimInput.addEventListener("input", onSlider);
+
+    const callout = document.createElement("div");
+    callout.className = "callout";
+    callout.textContent =
+      "建议保留一定暗度与模糊，确保翻页时钟、状态卡与 PIN 区对比度足够。";
+    pane.appendChild(callout);
+  }
+
+  refreshControls();
+  showPane(activePane);
+
   try {
     await listen<UiSettings>("settings-changed", (ev) => {
-      settings = { ...ev.payload };
+      settings = normalizeSettings(ev.payload);
+      if (preview.theme) settings.theme = preview.theme;
       refreshControls();
     });
   } catch {
-    // ignore outside Tauri
+    // ignore
   }
-  // Re-sync when the panel regains focus in case an event was missed.
   window.addEventListener("focus", () => {
-    void loadSettings()
+    void loadSettings(preview)
       .then((latest) => {
         settings = latest;
         refreshControls();
       })
       .catch(() => {});
   });
-
-  const pinSection = document.createElement("div");
-  pinSection.className = "control-panel__pin";
-  const pinLabel = document.createElement("div");
-  pinLabel.textContent = pinConfigured
-    ? "Change app PIN"
-    : "Set app PIN (required before lock)";
-  pinSection.appendChild(pinLabel);
-
-  const currentPinInput = document.createElement("input");
-  currentPinInput.type = "password";
-  currentPinInput.inputMode = "numeric";
-  currentPinInput.placeholder = "Current PIN";
-  currentPinInput.hidden = !pinConfigured;
-  pinSection.appendChild(currentPinInput);
-
-  const pinInput = document.createElement("input");
-  pinInput.type = "password";
-  pinInput.inputMode = "numeric";
-  pinInput.placeholder = pinConfigured
-    ? "New PIN (4+ digits)"
-    : "PIN (4+ digits)";
-  pinSection.appendChild(pinInput);
-
-  const pinBtn = document.createElement("button");
-  pinBtn.type = "button";
-  pinBtn.textContent = pinConfigured ? "Change PIN" : "Save PIN";
-  pinBtn.addEventListener("click", async () => {
-    const pin = pinInput.value;
-    if (pin.length < 4) {
-      subtitle.textContent = "PIN must be at least 4 digits";
-      return;
-    }
-    try {
-      // Tauri 2 command arguments default to camelCase (`current_pin` -> `currentPin`).
-      const payload: { pin: string; currentPin?: string } = { pin };
-      if (pinConfigured) {
-        payload.currentPin = currentPinInput.value;
-      }
-      await invoke("set_pin", payload);
-      pinConfigured = true;
-      pinLabel.textContent = "Change app PIN";
-      pinBtn.textContent = "Change PIN";
-      pinInput.placeholder = "New PIN (4+ digits)";
-      currentPinInput.hidden = false;
-      currentPinInput.value = "";
-      pinInput.value = "";
-      subtitle.textContent = "PIN saved — you can lock now";
-    } catch (err) {
-      subtitle.textContent = `PIN save failed: ${String(err)}`;
-    }
-  });
-  pinSection.appendChild(pinBtn);
-  panel.appendChild(pinSection);
-
-  const note = document.createElement("p");
-  note.className = "control-panel__note";
-  note.textContent =
-    "Windows Hello unlock is deferred (see issue #1). PIN is the supported unlock path. Use tray or Win+Shift+L to lock. Secondary monitors are frost sinks; enter PIN on the primary (v1).";
-  panel.appendChild(note);
-
-  root.appendChild(panel);
 }

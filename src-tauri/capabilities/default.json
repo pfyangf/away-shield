@@ -1,8 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for main control window and shield overlays",
-  "windows": ["main", "shield-primary", "shield-sink-*"],
+  "description": "Capability for main control window and shield overlays (primary + sink-*). Covers settings, status_snapshot, get_system_status, wallpaper commands, and core window APIs.",
+  "windows": [
+    "main",
+    "shield-primary",
+    "shield-sink-*"
+  ],
   "permissions": [
     "core:default",
     "core:event:default",

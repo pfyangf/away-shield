@@ -1,90 +1,270 @@
+import {
+  iconAlert,
+  iconBackspace,
+  iconEnter,
+  iconKeyboard,
+  iconLock,
+} from "./icons.ts";
+
 export interface PinPadOptions {
   /** Unlock-only. Overlay never sets a PIN (see App + set_pin command policy). */
   onSubmit: (pin: string) => Promise<"ok" | "mismatch" | "error">;
+  /** Soft pad starts expanded when true. Default false. */
+  expanded?: boolean;
+  /** Persist expand preference (best-effort). */
+  onExpandedChange?: (expanded: boolean) => void;
+  /** Force first paint into error cooldown (browser demo). */
+  demoError?: boolean;
 }
 
-/** Numeric PIN pad for unlock while the shield is locked. */
+const COOLDOWN_BASE_MS = 3000;
+const CIRC = 2 * Math.PI * 12.5; // r=12.5
+
+type HostExt = HTMLElement & {
+  __pinKeyHandler?: (ev: KeyboardEvent) => void;
+  __pinCleanup?: () => void;
+};
+
+/** Numeric PIN pad: collapsed by default, icon-first, with error cooldown. */
 export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
-  host.innerHTML = "";
-  host.className = "pin-pad";
+  destroyPinPad(host);
+  const h = host as HostExt;
+  host.className = "unlock-zone";
 
   let buffer = "";
-  const status = document.createElement("div");
-  status.className = "pin-pad__status";
-  status.textContent = "Enter PIN to unlock";
+  let expanded = !!options.expanded;
+  let cooldownUntil = 0;
+  let failCount = 0;
+  let demoFrozen = false;
+  let cooldownTimer: number | null = null;
+  let cooldownRaf: number | null = null;
+
+  const head = document.createElement("div");
+  head.className = "unlock-head";
+
+  const lockMark = document.createElement("span");
+  lockMark.className = "lock-mark";
+  lockMark.setAttribute("role", "img");
+  lockMark.title = "已锁定，请输入 PIN";
+  lockMark.setAttribute("aria-label", "已锁定，请输入 PIN");
+  lockMark.innerHTML = iconLock();
+  head.appendChild(lockMark);
 
   const dots = document.createElement("div");
-  dots.className = "pin-pad__dots";
-  const refreshDots = () => {
-    dots.textContent =
-      buffer.length === 0 ? "····" : "•".repeat(Math.min(buffer.length, 12));
-  };
-  refreshDots();
+  dots.className = "unlock-dots";
+  dots.setAttribute("aria-label", "PIN 输入");
+  head.appendChild(dots);
+
+  const sep = document.createElement("span");
+  sep.className = "unlock-sep";
+  sep.hidden = true;
+  head.appendChild(sep);
+
+  const status = document.createElement("span");
+  status.className = "unlock-status unlock-status--error";
+  status.setAttribute("role", "alert");
+  status.hidden = true;
+  head.appendChild(status);
+
+  const cooldown = document.createElement("div");
+  cooldown.className = "cooldown";
+  cooldown.hidden = true;
+
+  const cooldownBar = document.createElement("div");
+  cooldownBar.className = "cooldown-bar";
+  cooldownBar.setAttribute("aria-hidden", "true");
+  cooldownBar.hidden = true;
+  cooldownBar.innerHTML = "<span></span>";
+
+  const actions = document.createElement("div");
+  actions.className = "unlock-actions";
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.className = "icon-btn";
+  toggleBtn.innerHTML = iconKeyboard();
+  actions.appendChild(toggleBtn);
 
   const keys = document.createElement("div");
-  keys.className = "pin-pad__keys";
+  keys.className = "pin-keys";
+  keys.hidden = true;
+
+  const refreshDots = () => {
+    if (buffer.length === 0) {
+      dots.textContent = "····";
+    } else {
+      const filled = Math.min(buffer.length, 12);
+      dots.textContent = "•".repeat(filled) + (filled < 4 ? "·".repeat(4 - filled) : "");
+    }
+  };
+
+  const inCooldown = () => Date.now() < cooldownUntil;
+
+  const clearErrorVisual = () => {
+    host.classList.remove("unlock-zone--error");
+    status.hidden = true;
+    status.innerHTML = "";
+    sep.hidden = true;
+    cooldown.hidden = true;
+    cooldownBar.hidden = true;
+    cooldown.innerHTML = "";
+    toggleBtn.disabled = false;
+  };
+
+  const paintCooldown = (totalMs: number) => {
+    const leftMs = Math.max(0, cooldownUntil - Date.now());
+    const secs = demoFrozen ? 3 : Math.ceil(leftMs / 1000);
+    const progress = demoFrozen
+      ? 0.35
+      : totalMs <= 0
+        ? 1
+        : 1 - leftMs / totalMs;
+    const offset = CIRC * (1 - progress);
+    cooldown.hidden = false;
+    cooldownBar.hidden = false;
+    cooldown.setAttribute("role", "timer");
+    cooldown.setAttribute("aria-label", `请等待 ${secs} 秒后再试`);
+    cooldown.title = `请等待 ${secs} 秒后再试`;
+    cooldown.innerHTML = `<span class="cooldown-ring" aria-hidden="true"><svg viewBox="0 0 30 30"><circle cx="15" cy="15" r="12.5" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3"/><circle cx="15" cy="15" r="12.5" fill="none" stroke="#ff7b7b" stroke-width="3" stroke-linecap="round" stroke-dasharray="${CIRC.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/></svg><span class="num">${secs}</span></span>`;
+    const bar = cooldownBar.querySelector("span");
+    if (bar) bar.style.width = `${Math.round(progress * 100)}%`;
+  };
+
+  const endCooldown = () => {
+    if (cooldownTimer != null) {
+      window.clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+    }
+    if (cooldownRaf != null) {
+      window.clearInterval(cooldownRaf);
+      cooldownRaf = null;
+    }
+    cooldownUntil = 0;
+    clearErrorVisual();
+    refreshDots();
+  };
+
+  const startCooldown = (ms: number) => {
+    host.classList.add("unlock-zone--error");
+    sep.hidden = false;
+    status.hidden = false;
+    status.innerHTML = `${iconAlert()}<span>PIN 错误</span>`;
+    toggleBtn.disabled = true;
+    if (expanded) {
+      // Keep pad visible but block submit via inCooldown checks.
+    }
+    const total = ms;
+    cooldownUntil = Date.now() + ms;
+    paintCooldown(total);
+    if (cooldownRaf != null) window.clearInterval(cooldownRaf);
+    cooldownRaf = window.setInterval(() => {
+      if (!inCooldown()) {
+        endCooldown();
+        return;
+      }
+      paintCooldown(total);
+    }, 100);
+    if (cooldownTimer != null) window.clearTimeout(cooldownTimer);
+    cooldownTimer = window.setTimeout(() => endCooldown(), ms + 20);
+  };
+
+  const setExpanded = (next: boolean, notify = true) => {
+    expanded = next;
+    keys.hidden = !expanded;
+    toggleBtn.classList.toggle("icon-btn--on", expanded);
+    toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    toggleBtn.title = expanded ? "隐藏数字键盘" : "显示数字键盘";
+    toggleBtn.setAttribute(
+      "aria-label",
+      expanded ? "隐藏数字键盘" : "显示数字键盘",
+    );
+    host.classList.toggle("unlock-zone--expanded", expanded);
+    if (notify) options.onExpandedChange?.(expanded);
+  };
+
+  toggleBtn.addEventListener("click", () => {
+    if (inCooldown()) return;
+    setExpanded(!expanded);
+  });
 
   const push = (ch: string) => {
+    if (inCooldown()) return;
     if (buffer.length >= 12) return;
     buffer += ch;
     refreshDots();
-    status.textContent = "Enter PIN to unlock";
-    status.classList.remove("pin-pad__status--error");
+    if (!status.hidden && !inCooldown()) clearErrorVisual();
   };
 
   const backspace = () => {
+    if (inCooldown()) return;
     buffer = buffer.slice(0, -1);
     refreshDots();
   };
 
   const submit = async () => {
+    if (inCooldown()) return;
     if (buffer.length < 4) {
-      status.textContent = "PIN must be at least 4 digits";
-      status.classList.add("pin-pad__status--error");
+      // Soft hint via title only — keep icon-first UI.
+      dots.title = "PIN 至少 4 位";
       return;
     }
-    status.textContent = "Checking…";
+    dots.title = "";
     try {
       const result = await options.onSubmit(buffer);
       if (result === "ok") {
-        status.textContent = "Unlocked";
         buffer = "";
         refreshDots();
+        clearErrorVisual();
         return;
       }
-      if (result === "mismatch") {
-        status.textContent = "Wrong PIN";
-        status.classList.add("pin-pad__status--error");
-        buffer = "";
-        refreshDots();
-        return;
+      buffer = "";
+      refreshDots();
+      failCount += 1;
+      const ms = COOLDOWN_BASE_MS * Math.min(failCount, 3);
+      startCooldown(ms);
+      if (result === "error") {
+        // same visual as mismatch
       }
-      status.textContent = "Unlock failed";
-      status.classList.add("pin-pad__status--error");
     } catch {
-      status.textContent = "Unlock failed";
-      status.classList.add("pin-pad__status--error");
+      buffer = "";
+      refreshDots();
+      failCount += 1;
+      startCooldown(COOLDOWN_BASE_MS * Math.min(failCount, 3));
     }
   };
 
-  for (const label of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK"]) {
+  for (const label of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "back", "0", "ok"]) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "pin-pad__key";
-    btn.textContent = label;
-    btn.addEventListener("click", () => {
-      if (label === "⌫") backspace();
-      else if (label === "OK") void submit();
-      else push(label);
-    });
+    btn.className = "pin-key";
+    if (label === "back") {
+      btn.classList.add("pin-key--muted");
+      btn.title = "退格";
+      btn.setAttribute("aria-label", "退格");
+      btn.innerHTML = iconBackspace();
+      btn.addEventListener("click", () => backspace());
+    } else if (label === "ok") {
+      btn.classList.add("pin-key--ok");
+      btn.title = "确认解锁";
+      btn.setAttribute("aria-label", "确认解锁");
+      btn.innerHTML = iconEnter();
+      btn.addEventListener("click", () => void submit());
+    } else {
+      btn.textContent = label;
+      btn.addEventListener("click", () => push(label));
+    }
     keys.appendChild(btn);
   }
 
-  host.appendChild(status);
-  host.appendChild(dots);
+  host.appendChild(head);
+  host.appendChild(cooldown);
+  host.appendChild(cooldownBar);
+  host.appendChild(actions);
   host.appendChild(keys);
 
-  // Keyboard support when the overlay has focus.
+  refreshDots();
+  setExpanded(expanded, false);
+
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key >= "0" && ev.key <= "9") {
       push(ev.key);
@@ -98,15 +278,28 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
     }
   };
   window.addEventListener("keydown", onKey);
-  (host as HTMLElement & { __pinKeyHandler?: (ev: KeyboardEvent) => void }).__pinKeyHandler =
-    onKey;
+  h.__pinKeyHandler = onKey;
+  h.__pinCleanup = () => {
+    if (cooldownTimer != null) window.clearTimeout(cooldownTimer);
+    if (cooldownRaf != null) window.clearInterval(cooldownRaf);
+  };
+
+  if (options.demoError) {
+    // Browser / screenshot preview: freeze error UI at "3" without
+    // letting headless virtual time clear the state mid-capture.
+    failCount = 1;
+    demoFrozen = true;
+    startCooldown(60 * 60 * 1000);
+  }
 }
 
 export function destroyPinPad(host: HTMLElement): void {
-  const h = host as HTMLElement & { __pinKeyHandler?: (ev: KeyboardEvent) => void };
+  const h = host as HostExt;
   if (h.__pinKeyHandler) {
     window.removeEventListener("keydown", h.__pinKeyHandler);
     delete h.__pinKeyHandler;
   }
+  h.__pinCleanup?.();
+  delete h.__pinCleanup;
   host.innerHTML = "";
 }

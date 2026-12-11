@@ -29,6 +29,42 @@ export interface UiSettings {
   chrome: "frost" | "wallpaper" | "transparent";
   hide_titles: boolean;
   hotkey: string;
+  /** Absolute path to lock wallpaper, or null/undefined when unset. */
+  wallpaper_path?: string | null;
+  /** Blur strength 0–100 (applied as CSS px). Default 16. */
+  wallpaper_blur?: number;
+  /** Dim overlay 0–100. Default 48. */
+  wallpaper_dim?: number;
+  /** Remember soft PIN pad expanded. Default false. */
+  pin_pad_expanded?: boolean;
+}
+
+export const DEFAULT_SETTINGS: UiSettings = {
+  keep_awake: true,
+  display_on: false,
+  theme: "dark",
+  chrome: "frost",
+  hide_titles: false,
+  hotkey: "Super+Shift+L",
+  wallpaper_path: null,
+  wallpaper_blur: 16,
+  wallpaper_dim: 48,
+  pin_pad_expanded: false,
+};
+
+export function normalizeSettings(raw: Partial<UiSettings> | null | undefined): UiSettings {
+  const s = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+  s.wallpaper_blur =
+    typeof s.wallpaper_blur === "number" && Number.isFinite(s.wallpaper_blur)
+      ? Math.max(0, Math.min(100, Math.round(s.wallpaper_blur)))
+      : 16;
+  s.wallpaper_dim =
+    typeof s.wallpaper_dim === "number" && Number.isFinite(s.wallpaper_dim)
+      ? Math.max(0, Math.min(100, Math.round(s.wallpaper_dim)))
+      : 48;
+  s.pin_pad_expanded = !!s.pin_pad_expanded;
+  if (s.wallpaper_path === "") s.wallpaper_path = null;
+  return s;
 }
 
 /** Any waiting_approval wins (oldest started); else newest running/idle. */

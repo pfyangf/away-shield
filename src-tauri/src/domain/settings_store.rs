@@ -96,6 +96,10 @@ mod tests {
         assert!(s.keep_awake);
         assert_eq!(s.theme, Theme::Dark);
         assert_eq!(s.hotkey, Settings::default().hotkey);
+        assert_eq!(s.wallpaper_path, None);
+        assert_eq!(s.wallpaper_blur, 16);
+        assert_eq!(s.wallpaper_dim, 48);
+        assert!(!s.pin_pad_expanded);
         let _ = fs::remove_dir_all(dir);
     }
 }

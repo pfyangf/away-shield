@@ -3,8 +3,10 @@ pub mod hotkey;
 pub mod power;
 pub mod shield;
 pub mod status;
+pub mod system_status;
 pub mod tray;
 pub mod unlock;
+pub mod wallpaper;
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -12,6 +14,7 @@ use domain::settings::Settings;
 use domain::settings_store;
 use power::PowerGuard;
 use status::{ClaudeCodeSource, ClawdSource, CodexSource, StatusHub, StatusSnapshot};
+use system_status::{SystemStatus, SystemStatusPoller};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use unlock::{PinStore, UnlockService};
 
@@ -46,6 +49,8 @@ pub struct AppState {
     /// `lock` calls could otherwise interleave overlay creation/rollback).
     pub transition: Mutex<()>,
     pub tray: Mutex<Option<tray::TrayChecks>>,
+    /// Emits `system-status-changed` while locked; stopped on unlock.
+    pub system_status_poller: Mutex<SystemStatusPoller>,
 }
 
 fn build_hub() -> StatusHub {
@@ -176,6 +181,9 @@ pub async fn arm_lock(app: AppHandle, state: &AppState) -> Result<(), String> {
                 .locked
                 .lock()
                 .map_err(|_| "lock poisoned".to_string())? = true;
+            if let Ok(mut poller) = state.system_status_poller.lock() {
+                poller.start(&app);
+            }
             let _ = app.emit("shield-locked", true);
             Ok(())
         }
@@ -221,6 +229,9 @@ async fn unlock_pin(
 }
 
 fn clear_lock(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    if let Ok(mut poller) = state.system_status_poller.lock() {
+        poller.stop();
+    }
     {
         let mut locked = state
             .locked
@@ -326,6 +337,30 @@ fn is_locked(state: State<'_, AppState>) -> Result<bool, String> {
         .map_err(|_| "lock poisoned".to_string())
 }
 
+#[tauri::command]
+async fn pick_lock_wallpaper(app: AppHandle) -> Result<Settings, String> {
+    // Native file dialog blocks; run off the async IPC worker.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        wallpaper::pick_lock_wallpaper(&app, state.inner())
+    })
+    .await
+    .map_err(|e| format!("pick wallpaper join: {e}"))?
+}
+
+#[tauri::command]
+fn clear_lock_wallpaper(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Settings, String> {
+    wallpaper::clear_lock_wallpaper(&app, state.inner())
+}
+
+#[tauri::command]
+fn get_system_status() -> Result<SystemStatus, String> {
+    Ok(system_status::get_system_status())
+}
+
 /// Read `AppState.locked` for a window; `false` if state is unavailable or poisoned
 /// (fail safe: never reclaim focus when the lock state is unknown).
 fn is_locked_flag<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
@@ -347,6 +382,7 @@ pub fn run() {
         overlay_labels: Mutex::new(Vec::new()),
         transition: Mutex::new(()),
         tray: Mutex::new(None),
+        system_status_poller: Mutex::new(SystemStatusPoller::new()),
     };
 
     tauri::Builder::default()
@@ -354,7 +390,8 @@ pub fn run() {
         .setup(|app| {
             // Persist + load settings from app_config_dir/settings.json
             if let Ok(dir) = app.path().app_config_dir() {
-                let loaded = settings_store::load_from_dir(&dir);
+                let mut loaded = settings_store::load_from_dir(&dir);
+                loaded.sanitize();
                 if let Ok(mut s) = app.state::<AppState>().settings.lock() {
                     *s = loaded;
                 }
@@ -437,6 +474,9 @@ pub fn run() {
             has_pin,
             set_pin,
             is_locked,
+            pick_lock_wallpaper,
+            clear_lock_wallpaper,
+            get_system_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
