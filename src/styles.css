@@ -311,6 +311,12 @@ html[data-theme="light"] .field {
   padding: 0.65rem 0.75rem;
   font: inherit;
 }
+/* Browser default placeholder (#757575) is below 4.5:1 on both input
+   backgrounds; use the theme muted color instead. */
+.pin-form input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 .btn-secondary {
   appearance: none;
   border: 1px solid var(--border);
@@ -482,7 +488,9 @@ html[data-theme="light"] .slider-row input[type="range"] {
   border-radius: 10px;
   background: rgba(12, 16, 28, 0.92);
   border: 1px solid var(--border);
-  color: var(--text);
+  /* Fixed light text: the toast bar is always dark, while var(--text) turns
+     dark (#152038) in the light theme and disappears on it. */
+  color: #e8eefc;
   font-size: 0.85rem;
   z-index: 20;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -729,19 +737,62 @@ html[data-theme="light"] .slider-row input[type="range"] {
   height: 26px;
   color: var(--accent-cyan);
   opacity: 0.95;
+  user-select: none;
+  -webkit-user-select: none;
 }
+.lock-mark .ico { width: 26px; height: 26px; }
 .unlock-sep {
   width: 1px;
   height: 20px;
   background: rgba(255, 255, 255, 0.16);
 }
 .unlock-dots {
-  font-size: 1.5rem;
-  letter-spacing: 0.35em;
-  margin-right: -0.35em;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 12px;
+  min-height: 24px;
   color: var(--accent-cyan);
-  text-align: center;
   line-height: 1;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pin-slot {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* Empty slot: short underline, like a passcode / verification-code field. */
+.pin-slot::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.45;
+}
+/* Entered slot: solid dot above a brighter underline. */
+.pin-slot--filled::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  margin-bottom: 3px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pin-slot--filled::after {
+  opacity: 1;
+}
+.unlock-zone--error .pin-slot {
+  color: var(--danger);
 }
 .unlock-status--error {
   display: inline-flex;
@@ -803,20 +854,25 @@ html[data-theme="light"] .slider-row input[type="range"] {
   color: var(--text);
   border-radius: 12px;
   padding: 0.95rem 0;
-  font-size: 1.2rem;
-  font-weight: 600;
+  /* Digit glyphs ~22px tall visually, matched to the 26px icons below. */
+  font-size: 1.5rem;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .pin-key:hover { background: rgba(77, 131, 255, 0.28); }
-.pin-key--muted { font-size: 1rem; font-weight: 500; color: var(--muted); }
+.pin-key--muted { color: var(--muted); }
 .pin-key .ico { width: 26px; height: 26px; }
 .pin-key--ok { color: var(--accent-cyan); }
-.pin-key--ok .ico { width: 28px; height: 28px; }
+.pin-key--ok .ico { width: 26px; height: 26px; }
 
 .cooldown {
   display: inline-flex;
@@ -907,4 +963,571 @@ html[data-theme="light"] .slider-row input[type="range"] {
       radial-gradient(ellipse at 20% 30%, #2a3f6e 0%, transparent 50%),
       linear-gradient(160deg, #1a2744, #0d1528);
   }
+}
+
+
+/* =====================================================================
+   Apple-style visual polish (design round 3), merged from
+   /workspace/away-shield-design-polish/after/polish.css. Layered after the
+   base rules so existing fixes (toast text, placeholder, PIN slots) remain.
+   ===================================================================== */
+/* =====================================================================
+   Away Shield · 视觉细节优化稿（苹果系优雅方向 + better-ui 细节原则）
+   仅设计稿：覆盖在当前实现样式 app.css 之上，不改结构、不改交互、不改文案。
+   ===================================================================== */
+
+:root {
+  /* Latin/digits first so light weights render; CJK falls back to Noto Sans CJK SC.
+     Windows: "Segoe UI Variable" ships Light/Semibold; mac/Linux preview uses Noto Sans (variable). */
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Noto Sans", "Noto Sans CJK SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "SF Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace;
+}
+
+html, body {
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ---------- Lock surfaces: material tokens ---------- */
+.shell--primary, .shell--sink {
+  --glass: rgba(22, 27, 42, 0.46);
+  --glass-strong: rgba(20, 25, 40, 0.56);
+  --hairline: rgba(255, 255, 255, 0.10);
+  --hairline-soft: rgba(255, 255, 255, 0.07);
+  --ink: rgba(255, 255, 255, 0.94);
+  --ink-2: rgba(235, 240, 255, 0.70);
+  --ink-3: rgba(235, 240, 255, 0.52);
+  --fill: rgba(255, 255, 255, 0.08);
+  --fill-hover: rgba(255, 255, 255, 0.13);
+  --fill-press: rgba(255, 255, 255, 0.20);
+  --lift: 0 1px 1px rgba(0, 0, 0, 0.10), 0 12px 32px rgba(0, 0, 0, 0.22);
+  --amber-soft: #f2b24a;
+  --red-soft: #ff8a84;
+  color: var(--ink);
+}
+html[data-theme="light"] .shell--primary,
+html[data-theme="light"] .shell--sink {
+  --glass: rgba(255, 255, 255, 0.52);
+  --glass-strong: rgba(255, 255, 255, 0.62);
+  --hairline: rgba(255, 255, 255, 0.55);
+  --ink: rgba(17, 24, 39, 0.92);
+  --ink-2: rgba(17, 24, 39, 0.66);
+  --ink-3: rgba(17, 24, 39, 0.50);
+  --fill: rgba(17, 24, 39, 0.06);
+  --fill-hover: rgba(17, 24, 39, 0.10);
+  --fill-press: rgba(17, 24, 39, 0.15);
+}
+
+/* ---------- Flip clock: keep flip cards, lighter & quieter ---------- */
+.flip-clock { gap: 0.75rem; }
+.flip-row { gap: 0.5rem; }
+.flip-card {
+  border-radius: 20px;
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.07) 49.6%,
+    rgba(255, 255, 255, 0.035) 50.4%, rgba(255, 255, 255, 0.05) 100%);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+}
+.flip-card::before {
+  height: 1px;
+  margin-top: 0;
+  background: rgba(0, 0, 0, 0.38);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.flip-card::after { background: none; }
+.flip-digit {
+  font-size: 6.25rem;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.18);
+}
+.flip-colon {
+  font-size: 3.75rem;
+  font-weight: 300;
+  color: var(--ink);
+  opacity: 0.7;
+  padding: 0 0.1rem 0.45rem;
+}
+.flip-date {
+  color: var(--ink-2);
+  font-size: 1.1rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.25);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Stage card ---------- */
+.stage-card {
+  padding: 1.5rem 1.6rem;
+  border-radius: 22px;
+  background: var(--glass);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--lift);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+.lock-stack--expanded .stage-card,
+.stage-card--compact { padding: 1.2rem 1.6rem; }
+
+.stage-card--waiting {
+  border: 1px solid rgba(242, 178, 74, 0.38);
+  background:
+    linear-gradient(rgba(242, 178, 74, 0.07), rgba(242, 178, 74, 0.07)),
+    var(--glass-strong);
+  box-shadow: var(--lift);
+  animation: none;
+}
+.stage-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+  margin-bottom: 0.6rem;
+}
+.stage-card__badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.9;
+}
+.stage-card__badge.waiting,
+.stage-card--waiting .stage-card__badge {
+  color: var(--amber-soft);
+  font-weight: 600;
+}
+.stage-card__title {
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  margin-bottom: 0.3rem;
+}
+.lock-stack--expanded .stage-card__title,
+.stage-card--compact .stage-card__title { font-size: 1.3rem; }
+.stage-card__tool,
+.stage-card__others,
+.stage-card__meta {
+  color: var(--ink-2);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  margin-top: 0.25rem;
+}
+.stage-card__approval {
+  color: var(--amber-soft);
+  font-weight: 500;
+  font-size: 0.92rem;
+}
+
+/* ---------- Unlock / PIN zone ---------- */
+.unlock-zone {
+  gap: 0.8rem;
+  padding: 1rem 1rem 1rem;
+  border-radius: 28px;
+  background: var(--glass-strong);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--lift);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+.unlock-zone--expanded { padding: 1rem; }
+.unlock-zone--error {
+  border-color: rgba(255, 138, 132, 0.38);
+  box-shadow: var(--lift);
+}
+.unlock-head { gap: 0.75rem; min-height: 28px; }
+.lock-mark { width: 22px; height: 22px; color: var(--ink-2); opacity: 1; }
+.lock-mark .ico { width: 22px; height: 22px; }
+.unlock-sep { height: 16px; background: rgba(255, 255, 255, 0.14); }
+
+/* PIN slots: keep the approved look (empty = short underline, entered = dot),
+   recoloured to neutral ink; underline 3px -> 2px, dot 13 -> 12. */
+.unlock-dots { gap: 12px; min-height: 24px; color: var(--ink); }
+.pin-slot::after {
+  height: 2px;
+  border-radius: 1px;
+  opacity: 0.42;
+}
+.pin-slot--filled::before {
+  width: 12px;
+  height: 12px;
+  margin-bottom: 4px;
+}
+.pin-slot--filled::after { opacity: 0.9; }
+.unlock-zone--error .pin-slot { color: var(--red-soft); }
+
+.unlock-status--error {
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--red-soft);
+}
+.unlock-status--error .ico { width: 16px; height: 16px; }
+
+/* Keyboard toggle */
+.icon-btn {
+  width: 40px;
+  height: 40px;
+  border: 1px solid transparent;
+  background: var(--fill);
+  color: var(--ink-2);
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+.icon-btn .ico { width: 22px; height: 22px; }
+.icon-btn--on {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: transparent;
+  color: var(--ink);
+}
+.icon-btn[disabled] { opacity: 0.38; }
+.icon-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.7); outline-offset: 2px; }
+
+/* Keypad: outer 22 = inner 12 + padding 10 → 22; keys 10 + gap 8 */
+.pin-keys { gap: 8px; margin-top: 0.2rem; }
+.pin-key {
+  border: 1px solid transparent;
+  background: var(--fill);
+  color: var(--ink);
+  border-radius: 12px;
+  min-height: 54px;
+  padding: 0;
+  font-size: 1.625rem;   /* 26px: digit cap-height ≈ 19px, matches 24px icons optically */
+  font-weight: 400;
+  line-height: 1;
+  transition: background-color 120ms ease-out;
+}
+.pin-key--muted { color: var(--ink-2); }
+.pin-key .ico { width: 28px; height: 28px; }
+.pin-key--ok { color: var(--ink); }
+.pin-key--ok .ico { width: 28px; height: 28px; }
+.pin-key:active { background: var(--fill-press); }
+
+/* Icon strokes: rendered ≈1.6px for regular-weight contexts */
+.shell--primary .ico, .shell--sink .ico { stroke-width: 1.6; }
+.shell--primary .ico *, .shell--sink .ico * { vector-effect: non-scaling-stroke; }
+
+/* Cooldown */
+.cooldown { color: var(--ink-2); font-size: 0.9rem; }
+.cooldown-ring .num { font-weight: 600; color: var(--ink); }
+.cooldown-bar { height: 3px; background: rgba(255, 138, 132, 0.16); }
+.cooldown-bar > span { background: var(--red-soft); }
+
+/* ---------- System status capsule ---------- */
+.sys-status {
+  top: 1.25rem;
+  right: 1.5rem;
+  gap: 0.8rem;
+  padding: 0.4rem 0.8rem;
+  background: rgba(16, 20, 32, 0.34);
+  border: 1px solid var(--hairline-soft);
+  box-shadow: none;
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  color: rgba(255, 255, 255, 0.9);
+}
+.sys-item { gap: 0.35rem; }
+.sys-item .ico { width: 22px; height: 22px; }
+.sys-pct { font-size: 0.85rem; font-weight: 500; letter-spacing: 0; }
+
+@media (hover: hover) {
+  .icon-btn:hover:not([disabled]) { background: var(--fill-hover); color: var(--ink); }
+  .pin-key:hover { background: var(--fill-hover); }
+}
+
+/* =====================================================================
+   Settings — macOS System Settings feel
+   ===================================================================== */
+html[data-theme="dark"] {
+  --panel: #1c1c1e;
+  --panel-side: #161618;
+  --text: #f2f2f7;
+  --muted: #a1a1ab;
+  --border: rgba(255, 255, 255, 0.09);
+  --input-bg: rgba(255, 255, 255, 0.06);
+  --seg-bg: rgba(255, 255, 255, 0.07);
+  --switch-off: rgba(255, 255, 255, 0.16);
+  --group-bg: rgba(255, 255, 255, 0.045);
+  --group-line: rgba(255, 255, 255, 0.08);
+  --ctl-bg: rgba(255, 255, 255, 0.09);
+  --ctl-bg-hover: rgba(255, 255, 255, 0.13);
+  --ctl-bg-press: rgba(255, 255, 255, 0.17);
+  --nav-active: rgba(255, 255, 255, 0.10);
+  --accent: #3569e0;
+  --accent-press: #2d5fd6;
+  --accent-hover: #3d72ea;
+  --field-line: rgba(255, 255, 255, 0.36);
+}
+html[data-theme="light"] {
+  --panel: #ffffff;
+  --panel-side: #f2f2f6;
+  --text: #1d1d1f;
+  --muted: #6b6b73;
+  --border: rgba(0, 0, 0, 0.09);
+  --input-bg: #ffffff;
+  --seg-bg: rgba(0, 0, 0, 0.06);
+  --switch-off: rgba(0, 0, 0, 0.14);
+  --group-bg: #f5f5f8;
+  --group-line: rgba(0, 0, 0, 0.07);
+  --ctl-bg: rgba(0, 0, 0, 0.055);
+  --ctl-bg-hover: rgba(0, 0, 0, 0.085);
+  --ctl-bg-press: rgba(0, 0, 0, 0.12);
+  --nav-active: rgba(0, 0, 0, 0.07);
+  --accent: #3569e0;
+  --accent-press: #2d5fd6;
+  --accent-hover: #3d72ea;
+  --field-line: rgba(0, 0, 0, 0.42);
+}
+
+.shell--main { background: var(--panel); }
+.settings-frame { background: var(--panel); }
+
+.settings-top {
+  padding: 0.75rem 1.1rem;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+}
+html[data-theme="light"] .settings-top { background: transparent; }
+.settings-brand h1 { font-size: 1.05rem; font-weight: 600; letter-spacing: -0.005em; }
+.settings-brand span { font-size: 0.8rem; }
+
+.btn-lock {
+  border-radius: 8px;
+  padding: 0.45rem 1rem;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.88rem;
+  box-shadow: none;
+  transition: background-color 150ms ease-out;
+}
+.btn-lock:active { background: var(--accent-press); }
+
+.settings-nav {
+  border-right: 1px solid var(--border);
+  padding: 0.75rem 0.6rem;
+  gap: 2px;
+}
+.nav-item {
+  padding: 0.5rem 0.7rem;
+  border-radius: 7px;
+  font-size: 0.88rem;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.nav-item.active {
+  background: var(--nav-active);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.settings-content { padding: 1.25rem 1.5rem 1.5rem; overscroll-behavior: contain; }
+.pane-title { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 0.3rem; }
+.pane-desc { font-size: 0.85rem; line-height: 1.45; margin-bottom: 1rem; }
+
+/* Grouped list */
+.settings-group {
+  background: var(--group-bg);
+  border-radius: 10px;
+  padding: 0 1rem;
+  margin-bottom: 1rem;
+}
+.settings-group .field {
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--group-line);
+  min-height: 52px;
+}
+.settings-group .field:last-child { border-bottom: none; }
+.field-text { gap: 0.15rem; }
+.field-label { font-size: 0.9rem; font-weight: 500; }
+.field-help { font-size: 0.78rem; line-height: 1.4; }
+
+/* Switch */
+.switch { width: 40px; height: 24px; }
+.switch span { transition: background-color 180ms ease-out; }
+.switch span::after {
+  width: 20px; height: 20px; top: 2px; left: 2px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  transition: transform 180ms ease-out;
+}
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(16px); }
+
+/* Segmented control: outer 8 = inner 6 + padding 2 */
+.seg {
+  padding: 2px;
+  border-radius: 8px;
+  border: none;
+  gap: 2px;
+}
+.seg button {
+  border-radius: 6px;
+  padding: 0.32rem 0.7rem;
+  font-size: 0.82rem;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.seg button.active {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+html[data-theme="light"] .seg button.active {
+  background: #ffffff;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.hotkey-pill {
+  font-size: 0.8rem;
+  padding: 0.28rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--group-line);
+  background: var(--ctl-bg);
+}
+
+/* PIN form */
+.pin-form { gap: 0.6rem; }
+.pin-form input {
+  border-radius: 7px;
+  border: 1px solid var(--field-line);
+  padding: 0.5rem 0.7rem;
+  font-size: 0.9rem;
+}
+.btn-secondary {
+  border: 1px solid transparent;
+  background: var(--ctl-bg);
+  border-radius: 7px;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.88rem;
+  font-weight: 500;
+  transition: background-color 120ms ease-out;
+}
+.btn-secondary:active { background: var(--ctl-bg-press); }
+.btn-ghost {
+  border: 1px solid transparent;
+  background: var(--ctl-bg);
+  border-radius: 7px;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.88rem;
+  font-weight: 500;
+  transition: background-color 120ms ease-out;
+}
+
+/* Background pane */
+.bg-preview {
+  border-radius: 10px;
+  border: none;
+  outline: 1px solid rgba(255, 255, 255, 0.10);
+  outline-offset: -1px;
+}
+html[data-theme="light"] .bg-preview { outline-color: rgba(0, 0, 0, 0.10); }
+.bg-preview .caption { font-size: 0.78rem; }
+.slider-row { color: var(--text); font-size: 0.86rem; }
+.slider-row input[type="range"] { --range-track: rgba(255, 255, 255, 0.14); }
+html[data-theme="light"] .slider-row input[type="range"] { --range-track: rgba(0, 0, 0, 0.12); }
+.slider-row input[type="range"]::-webkit-slider-runnable-track { height: 4px; }
+.slider-row input[type="range"]::-webkit-slider-thumb {
+  width: 18px; height: 18px; margin-top: -7px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+.callout {
+  margin-top: 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  background: var(--group-bg);
+  border: none;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.pin-form + .callout, .slider-row + .callout { margin-top: 1rem; }
+
+.settings-toast {
+  border-radius: 999px;
+  padding: 0.5rem 1rem;
+  background: rgba(30, 30, 34, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  /* Keep the earlier contrast fix (#e8eefc). The design overlay proposed
+     #f2f2f7, which is visually almost identical on this dark pill. */
+  color: #e8eefc;
+  font-size: 0.82rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+@media (hover: hover) {
+  .btn-lock:hover { background: var(--accent-hover); }
+  .nav-item:hover:not(.active) { background: rgba(255, 255, 255, 0.05); }
+  html[data-theme="light"] .nav-item:hover:not(.active) { background: rgba(0, 0, 0, 0.04); }
+  .btn-secondary:hover, .btn-ghost:hover { background: var(--ctl-bg-hover); }
+  .seg button:hover:not(.active) { color: var(--text); }
+}
+
+/* =====================================================================
+   Away Shield · 第四轮：浅色锁屏提亮
+   仅设计稿：叠加在 app.css + polish.css（第三轮）之上。
+   所有规则都限定在 html[data-theme="light"]，深色锁屏不受影响。
+   ===================================================================== */
+
+/* 1) 浅色磨砂底：由 55% 不透明的浅蓝灰，改为接近不透明的中性浅灰白。
+      底下桌面（深色预览底 / 深色壁纸 / 系统 Acrylic）只剩约 4% 影响。 */
+html[data-theme="light"] {
+  --frost-light-bright: rgba(245, 245, 247, 0.96);
+}
+html[data-theme="light"][data-chrome="frost"] body {
+  background: var(--frost-light-bright);
+}
+html[data-theme="light"] .frost-veil {
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 60%),
+    var(--frost-light-bright);
+}
+
+/* 2) 浅色卡片：白色玻璃更实一些，和明亮背景拉开轻微层次 */
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"],
+html[data-theme="light"] .shell--sink[data-lock-bg="frost"] {
+  --glass: rgba(255, 255, 255, 0.66);
+  --glass-strong: rgba(255, 255, 255, 0.74);
+  --hairline: rgba(255, 255, 255, 0.80);
+  --ink-2: rgba(28, 28, 30, 0.72);
+  --lift: 0 1px 1px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.08);
+}
+
+/* 3) PIN 空位短横线：不透明度 0.42 → 0.62，并改用较深的中性墨色 */
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .pin-slot::after { opacity: 0.62; }
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .unlock-dots { color: rgba(28, 28, 30, 0.92); }
+
+/* 4) 锁图标、键盘开关图标：次级墨色加深 */
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .lock-mark { color: rgba(28, 28, 30, 0.72); }
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .icon-btn { color: rgba(28, 28, 30, 0.72); background: rgba(28, 28, 30, 0.07); }
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .icon-btn--on { background: rgba(28, 28, 30, 0.12); color: rgba(28, 28, 30, 0.86); }
+
+/* 5) PIN 错误态：浅红 #ff8a84 是为深色底设计的，在浅色卡片上对比不足；
+      浅色下改用较深的柔和红，保持克制但看得清 */
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] {
+  --red-soft: #c8322b;
+}
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .unlock-zone--error {
+  border-color: rgba(200, 50, 43, 0.32);
+}
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .unlock-zone--error .pin-slot::after { opacity: 0.8; }
+
+/* 6) 右上角系统状态胶囊：原为深色半透明 rgba(16, 20, 32, 0.34)，背景提亮后变成中灰，
+      白色图标对比降到约 2.3:1；浅色下加深底色，恢复可读 */
+html[data-theme="light"] .shell--primary[data-lock-bg="frost"] .sys-status,
+html[data-theme="light"] .shell--sink[data-lock-bg="frost"] .sys-status {
+  background: rgba(28, 28, 30, 0.62);
+  border-color: rgba(255, 255, 255, 0.18);
 }

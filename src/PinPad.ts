@@ -89,13 +89,25 @@ export function renderPinPad(host: HTMLElement, options: PinPadOptions): void {
   keys.className = "pin-keys";
   keys.hidden = true;
 
+  // PIN slots drawn as elements (not text glyphs): empty slots are short
+  // underlines, entered slots show a solid dot. Filled left to right.
+  const MIN_SLOTS = 4;
+  const MAX_PIN = 12;
+  dots.setAttribute("role", "img");
   const refreshDots = () => {
-    if (buffer.length === 0) {
-      dots.textContent = "····";
-    } else {
-      const filled = Math.min(buffer.length, 12);
-      dots.textContent = "•".repeat(filled) + (filled < 4 ? "·".repeat(4 - filled) : "");
+    const filled = Math.min(buffer.length, MAX_PIN);
+    const total = Math.max(MIN_SLOTS, filled);
+    dots.textContent = "";
+    for (let i = 0; i < total; i++) {
+      const slot = document.createElement("span");
+      slot.className =
+        "pin-slot" + (i < filled ? " pin-slot--filled" : "");
+      slot.setAttribute("aria-hidden", "true");
+      dots.appendChild(slot);
     }
+    const label = `PIN 输入，已输入 ${filled} 位`;
+    dots.setAttribute("aria-label", label);
+    dots.title = label;
   };
 
   const inCooldown = () => Date.now() < cooldownUntil;

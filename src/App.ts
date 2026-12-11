@@ -508,8 +508,10 @@ async function mountMain(
       sw.appendChild(input);
       sw.appendChild(document.createElement("span"));
       field.appendChild(sw);
-      pane.appendChild(field);
+      powerGroup.appendChild(field);
     };
+    const powerGroup = document.createElement("div");
+    powerGroup.className = "settings-group";
     addSwitch("keep_awake", "保持唤醒", "锁定期间阻止系统休眠");
     addSwitch("display_on", "显示器常亮", "额外保持屏幕不熄灭（更耗电）");
 
@@ -522,7 +524,8 @@ async function mountMain(
       </div>
       <div class="hotkey-pill">Win + Shift + L</div>
     `;
-    pane.appendChild(hotkeyField);
+    powerGroup.appendChild(hotkeyField);
+    pane.appendChild(powerGroup);
     const callout = document.createElement("div");
     callout.className = "callout";
     callout.textContent = "Windows Hello 解锁已延后（issue #1）。v1 以应用 PIN 解锁。";
@@ -536,6 +539,8 @@ async function mountMain(
       <h2 class="pane-title">外观</h2>
       <p class="pane-desc">主题与磨砂风格；未自定义背景时使用这些默认。</p>
     `;
+    const lookGroup = document.createElement("div");
+    lookGroup.className = "settings-group";
     const themeField = document.createElement("div");
     themeField.className = "field";
     themeField.innerHTML = `<div class="field-text"><div class="field-label">主题</div><div class="field-help">浅色 / 暗色</div></div>`;
@@ -555,7 +560,7 @@ async function mountMain(
       themeSeg.appendChild(b);
     }
     themeField.appendChild(themeSeg);
-    pane.appendChild(themeField);
+    lookGroup.appendChild(themeField);
 
     const chromeField = document.createElement("div");
     chromeField.className = "field";
@@ -580,7 +585,7 @@ async function mountMain(
       chromeSeg.appendChild(b);
     }
     chromeField.appendChild(chromeSeg);
-    pane.appendChild(chromeField);
+    lookGroup.appendChild(chromeField);
 
     const hideField = document.createElement("div");
     hideField.className = "field";
@@ -600,7 +605,8 @@ async function mountMain(
     sw.appendChild(input);
     sw.appendChild(document.createElement("span"));
     hideField.appendChild(sw);
-    pane.appendChild(hideField);
+    lookGroup.appendChild(hideField);
+    pane.appendChild(lookGroup);
   }
 
   // ---- pin pane ----
